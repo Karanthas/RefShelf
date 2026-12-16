@@ -1,0 +1,41 @@
+# npm, Vite, TypeScript and the macOS app bundle
+node_modules/
+/dist/
+/build/
+.vite/
+*.tsbuildinfo
+*.log
+
+# Personal papers, library databases and managed attachments (including backups)
+/test samples/
+library.sqlite
+library.sqlite-*
+**/files/????????-????-????-????-????????????.pdf
+
+# Default exports saved at the repository root
+/References.bib
+/Paper.md
+/Paper.json
+
+# Private project notes, GSD plans and OMX session data
+/docs/
+/.planning/
+/.omx/
+
+# Local settings and signing credentials
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.p8
+*.p12
+*.provisionprofile
+
+# Finder, Xcode and editor state
+.DS_Store
+._*
+xcuserdata/
+*.xcuserstate
+/.idea/
+*.swp
+*~

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>local.paperreader.desktop</string>
+<key>CFBundleDisplayName</key><string>RefShelf</string>
+<key>CFBundleName</key><string>RefShelf</string>
+<key>CFBundleIconFile</key><string>RefShelf.icns</string>
+<key>CFBundleExecutable</key><string>RefShelf</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleURLTypes</key><array><dict>
+  <key>CFBundleURLSchemes</key><array><string>refshelf</string><string>paperreader</string></array>
+  <key>CFBundleURLName</key><string>local.paperreader.evidence</string>
+</dict></array>
+<key>CFBundleShortVersionString</key><string>0.1.0</string>
+<key>CFBundleVersion</key><string>2</string>
+<key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+<key>LSMinimumSystemVersion</key><string>26.0</string>
+<key>NSHighResolutionCapable</key><true/>
+</dict></plist>
