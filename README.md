@@ -2,207 +2,229 @@
 
 # RefShelf
 
-RefShelf is a local reference manager and PDF reader for macOS and Windows. Search your papers for a phrase, open the page where it appears, and save a note beside the passage. When you write, you can cite the same paper in Word or LaTeX.
+RefShelf is a local reference manager and PDF reader for macOS and Windows. Save passages from several papers in one project. Each excerpt links back to its page, so you can check the wording before citing the paper in Word or LaTeX.
 
-[Download RefShelf](https://github.com/Karanthas/RefShelf/releases/latest) · [v1.1.0 release notes](RELEASE_NOTES_v1.1.0.md) · [Offline installation guide](INSTALL.txt) · [中文快速指南](README.zh-CN.md)
+[GitHub releases](https://github.com/Karanthas/RefShelf/releases/latest) · [What's new in v1.1.0](RELEASE_NOTES_v1.1.0.md) · [Installation and recovery](INSTALL.txt) · [中文快速指南](README.zh-CN.md)
 
-**The interface is in Simplified Chinese.** Look for the Chinese labels shown next to the English instructions below.
+**The app uses Simplified Chinese.** This guide includes the labels you'll see on screen.
 
-![RefShelf project notes with three passages selected from two sample papers](assets/project-notes.png)
+![Three selected excerpts from two sample papers in RefShelf, with page links, translations and notes](assets/project-notes.png)
 
-The first passage says “The effect did not exceed 15 percent.” Click the page number to check the wording in the PDF. With all three passages selected, 复制摘录 (Copy excerpts) gives you three quotes with source links. The `\cite` button gives you `\cite{Lin2025,Chen2024}`. The translations in this example were entered by hand.
+"The effect did not exceed 15 percent." The note flags 15 percent as an upper bound. Click 第 1 页 to check the wording in the PDF.
 
-[Install](#install-refshelf) · [Import](#create-a-project-and-import-pdfs) · [Read and annotate](#find-and-annotate-a-passage) · [Word](#cite-in-microsoft-word) · [LaTeX and Overleaf](#keep-a-project-bibliography-up-to-date) · [Backups](#back-up-and-restore-a-library) · [CLI and MCP](#use-the-cli-or-an-mcp-client) · [Development](#development)
+In this example, 复制摘录 (Copy excerpts) copies three passages with their sources. Click `\cite` and you get `\cite{Lin2025,Chen2024}` because two passages come from the same paper. The sample translations were entered by hand.
+
+[Install](#install-refshelf) · [First project](#create-a-project-and-import-pdfs) · [Reading](#find-and-annotate-a-passage) · [Word](#cite-in-microsoft-word) · [LaTeX](#keep-a-project-bibliography-up-to-date) · [Backups](#back-up-and-restore-a-library) · [CLI and MCP](#use-the-cli-or-an-mcp-client) · [Development](#development)
 
 ## Install RefShelf
 
-If you’re upgrading, [back up the library](#back-up-and-restore-a-library) and quit RefShelf first. Choose one desktop package. The v1.1.0 packages are local builds and have not been published to GitHub.
+If you're upgrading, [back up your library](#back-up-and-restore-a-library) and save your Word documents and `.bib` files separately. Quit RefShelf and all running RefShelf Agents. Pick one v1.1.0 package.
 
-| System | Installer | ZIP |
+| Computer | Installer | ZIP |
 | --- | --- | --- |
-| Apple Silicon, macOS 26 or later | Open `RefShelf-1.1.0-macOS-arm64.pkg`. | Extract `RefShelf-1.1.0-macOS-arm64.zip` and drag `RefShelf.app` to Applications. |
-| Windows x64 | Run `RefShelf-1.1.0-Windows-x64.exe` for your account. | Extract all of `RefShelf-1.1.0-Windows-x64.zip`, then open `RefShelf.exe`. |
+| Apple Silicon, macOS 26 or later | `RefShelf-1.1.0-macOS-arm64.pkg` | `RefShelf-1.1.0-macOS-arm64.zip` |
+| Windows x64 with [WebView2 Evergreen](https://developer.microsoft.com/microsoft-edge/webview2/#download-section) | `RefShelf-1.1.0-Windows-x64.exe` | `RefShelf-1.1.0-Windows-x64.zip` |
 
-Both Mac downloads install the same app. It has an ad hoc signature and hasn’t been notarized by Apple. You’ll only need Xcode and Node.js if you [build the Mac app from source](#build-and-open-the-app).
+On Mac, open the PKG or extract the ZIP and drag `RefShelf.app` to Applications. The app has an ad hoc signature and hasn't been notarized by Apple.
 
-### Windows
+On Windows, run the installer if you want browser capture and links back to PDF pages. For the ZIP, extract the entire folder and open `RefShelf.exe`. This unsigned build was cross-compiled on macOS and hasn't been tested on a Windows PC.
 
-The native Windows build uses Rust x64 and the Evergreen WebView2 Runtime. The installer uses `%LOCALAPPDATA%\Programs\RefShelf Native`, so the previous Windows app can remain installed separately. It reuses the library and preferences under `%LOCALAPPDATA%\RefShelf`.
+<details>
+<summary>Upgrading from v1.0.0 on Windows</summary>
 
-Before installing, back up the library, preferences, managed project bibliographies and Word manuscripts, then quit both the previous app and every RefShelf Agent process. PDFium renders PDFs. Tesseract ships with English and Simplified Chinese recognition data. Translation uses the local WebView2 Translator when available, with an optional Argos adapter described in [the Windows native notes](windows/rust/README.md).
+The installer puts the app in `%LOCALAPPDATA%\Programs\RefShelf Native`. Both versions use the library and preferences under `%LOCALAPPDATA%\RefShelf` by default. Save a copy of the `Preferences` folder before upgrading. Open the library in only one version at a time.
 
-The native Windows artifacts have not been published online or verified on Windows hardware. The unsigned installer, native rendering, system dialogs, link handling, OCR, translation and Word integration still require Windows testing.
+To try the new reader on a temporary copy, quit RefShelf and run this in PowerShell with your backup path. Changes to the temporary copy disappear when you close the app. Automatic bibliography updates are off in this mode.
+
+```powershell
+& "$env:LOCALAPPDATA\Programs\RefShelf Native\RefShelf.exe" --library-copy "C:\Backups\RefShelf"
+```
+
+For [MCP](#connect-an-mcp-client), replace the Node.js command and `cli.mjs` argument with the full path to `refshelf-agent.exe` and the single argument `--mcp`. The installed app and Agent run without Node.js.
+
+</details>
+
+If you're opening an older library, RefShelf rebuilds its text index in the background. You can read during indexing, though search results may be incomplete.
 
 ## Create a project and import PDFs
 
 1. Click **+** beside 项目 (Projects). Name the project and select it in the sidebar.
-2. Drop PDFs or a folder into the window. RefShelf searches subfolders and copies the PDFs into the library. Your originals stay where they are.
-3. Click **ⓘ** beside a title to check the paper’s details. Enter authors in publication order, separated by semicolons. You can correct a name or year later without changing the citation key.
-4. Click the title to read the paper. You can read while RefShelf indexes the rest of the PDF.
+2. Drag a PDF or folder into the window. RefShelf searches subfolders and copies PDFs into the library. Your originals stay where they are.
+3. Click **ⓘ** beside a title to check the details. List authors in publication order, separated by semicolons. Correcting an author or year later leaves the citation key unchanged.
+4. Open the paper. Select a sentence and choose 高亮 (Highlight) or the note icon. Click the note icon beside the project name to see that passage alongside others you've saved.
 
-Drop the same PDF into a second project and both projects share one copy. RefShelf compares file contents by SHA-256. If two different PDFs have the same DOI, it keeps both and flags them for review. Restore a paper from the trash before adding it to another project.
+RefShelf compares file contents by SHA-256. Add the same PDF to a second project and both projects share one copy. If different PDFs have the same DOI, RefShelf keeps both and flags the possible duplicate for review.
 
-For a password-protected PDF, save an unlocked copy and click 重新选择 (Choose again). If you fixed the original file in place, click the retry button next to its name.
+### Add papers without a PDF
+
+Open the arrow beside **PDF**. Choose **BibTeX / RIS** to import a `.bib`, `.bibtex` or `.ris` file locally. For identifiers, choose **DOI / arXiv / PMID** and paste one per line. You can mix all three.
+
+Click 开始查询 (Look up) to send DOIs to Crossref, arXiv IDs to arXiv and PMIDs to PubMed. Closing the panel pauses the queue after the current request. Pending lookups stay in 待核对 (Review), where you can edit and retry individual entries.
+
+Check the destination project, select the records you want and click 确认收录 (Add to library). You can cite a paper right away. When you get the PDF, choose 选择本地 PDF (Choose local PDF) in the record's details. Your existing citations still use the same key.
+
+<details>
+<summary>Duplicates, key conflicts and failed imports</summary>
+
+- An existing match starts unchecked. Select it to add that paper to the project and keep your edits. RefShelf adds new source links alongside the old ones. You can keep a preprint and a published paper as separate records.
+- If an incoming citation key is invalid or taken, compare the old and proposed keys in the preview. Choose 采用新键 (Use new key) to accept the replacement.
+- To undo an import before editing the new record, choose 撤销本次收录 (Undo import) in its details. Restore a paper from 回收站 (Trash) before adding it to another project.
+- For a locked PDF, save an unlocked copy and choose 重新选择 (Choose again). If you fixed the original in place, retry the file.
+
+</details>
+
+### Save a page from Chrome or Edge
+
+1. Open RefShelf once. Extract `RefShelf-Connector-0.4.0.zip` somewhere permanent, or use the [extension](extension/) folder in this repository.
+2. Open `chrome://extensions` or `edge://extensions`, enable Developer mode and choose **Load unpacked**. Select the `extension` folder containing `manifest.json`.
+3. Click the extension on an arXiv abstract or a journal page with article metadata. On Google Scholar, pick one result. Choose 在 RefShelf 中预览 (Preview in RefShelf) and allow the browser to open the app.
+4. Check the source and destination project before you confirm.
+
+If the page includes a PDF link, the download button in the record's details shows the host. RefShelf requests the file when you click. If the site requires a login or the download fails, you still have the record and source link.
+
+## Find and annotate a passage
+
+Choose 全部文献 (All papers) to search the whole library, or select a project to search just its papers. The search covers reference details, citation keys, tags, notes and indexed text. Click a result with a page number to read it in context. Page 1 is the first PDF page, including any cover sheet.
+
+Open a paper and press `⌘F` or `Ctrl+F` to search within it. The reader shows up to 500 matches. If a phrase is missing, check indexing progress at the bottom of the sidebar. You can pause indexing there or retry failed pages.
+
+If a quotation runs onto the next page, click 续选 (Continue selection) before selecting the rest. In 批注与笔记 (Annotations and notes), filter by project or search your comments, translations and original text. The chain icon copies a `refshelf://` link to the matching PDF in the current library. When you copy a quotation as Markdown, each page gets its own link.
+
+<details>
+<summary>Organizing papers and resolving conflicting edits</summary>
+
+收件箱 (Inbox) holds papers without a project. 收藏 (Favorites) shows starred papers. Right-click a paper for its menu. To shorten the rows, choose 紧凑列表 (Compact list) in the top-right **…** menu.
+
+Check several papers to tag them or add them to a project. Removing a paper from one project leaves it in the library. Moving it to 回收站 (Trash) hides it from all projects until you choose 恢复 (Restore).
+
+Open 待核对 (Review) for incomplete details, possible duplicates and conflicting edits. If a record changes while you're editing it, open 冲突草稿 (Conflicting draft) and choose the value to keep for each field.
+
+</details>
+
+<details>
+<summary>Reader controls and keyboard shortcuts</summary>
+
+Use the left and right arrows to turn pages, or type a page number and press Enter. Click the zoom percentage to fit the page width. The list icon opens the PDF outline when the publisher supplied one.
 
 | Action | Mac | Windows |
 | --- | --- | --- |
 | Choose PDFs | `⌘O` | `Ctrl+O` |
-| Search the current view or open PDF | `⌘F` | `Ctrl+F` |
+| Search the current view or open paper | `⌘F` | `Ctrl+F` |
 | Next match in the reader | `⌘G` | `Ctrl+G` |
 | Previous match | `⇧⌘G` | `Ctrl+Shift+G` |
 | Translate a selection | `⌘Return` | `Ctrl+Enter` |
-| Copy a LaTeX citation for the selected papers or excerpts | `⇧⌘C` | `Ctrl+Shift+C` |
+| Copy a LaTeX citation for selected papers or excerpts | `⇧⌘C` | `Ctrl+Shift+C` |
 
-## Add papers without a PDF
-
-Open the arrow menu beside **PDF**. Choose **BibTeX / RIS** for a `.bib`, `.bibtex` or `.ris` file. To paste identifiers, choose **DOI / arXiv / PMID**. You can mix all three types in one batch, one per line.
-
-RefShelf reads bibliography files locally. When you click 开始查询 (Look up), it sends DOIs to Crossref, arXiv IDs to arXiv and PMIDs to PubMed. Close the panel to pause after the current request. Pending items stay under 待核对 (Review) when you quit. You can edit and retry one failed lookup at a time.
-
-Check the destination project and select the papers you want. Click 确认收录 (Add to library). You can cite a record immediately. When you have the PDF, open the record’s details and choose 选择本地 PDF (Choose local PDF). Your citation key stays the same.
-
-If RefShelf finds a match, it leaves that record unchecked. Select it to add the existing paper to the project and keep your edits. New source links appear alongside the original ones. Related preprints and published papers can have separate entries.
-
-If a citation key is invalid or already in use, the preview shows the original and proposed keys. Tick 采用新键 (Use new key) to accept the replacement for the incoming record. To undo the import before editing that record, select 撤销本次收录 (Undo import) in its details. You’ll find it in the trash.
-
-### Save a page from Chrome or Edge
-
-1. Open RefShelf once. Extract `RefShelf-Connector-0.4.0.zip` to a permanent location, or use the [extension](extension/) folder in a source checkout.
-2. Open `chrome://extensions` or `edge://extensions`, enable Developer mode and choose **Load unpacked**. Select the `extension` folder containing `manifest.json`.
-3. Open an arXiv abstract or a journal page with article metadata and click the RefShelf extension. On Google Scholar, pick one result. Choose 在 RefShelf 中预览 (Preview in RefShelf) and allow the browser to open the app.
-4. Check the source and project, then confirm or cancel.
-
-If the page includes a PDF link, the download button in the record’s details shows the host. RefShelf requests the file when you click the button. If the site requires a login or the download fails, the reference and source link remain in your library.
-
-## Organize the library
-
-| Sidebar item | What you’ll find |
-| --- | --- |
-| 全部文献 (All papers) | Every paper outside the trash. Start here to search across projects. |
-| 收件箱 (Inbox) | Papers you haven’t assigned to a project. |
-| 收藏 (Favorites) | Papers you’ve starred. |
-| 批注与笔记 (Annotations) | Saved passages, translations, and comments grouped by paper. Filter by project here. |
-| 待核对 (Review) | Incomplete metadata, possible duplicates, and edits that conflict with a newer version. |
-| 回收站 (Trash) | Removed papers. Click 恢复 (Restore) to bring one back. |
-
-Right-click a row for the paper menu. For shorter rows, choose 紧凑列表 in the top-right **…** menu. Use the checkboxes to tag several papers at once or add them to a project. Removing a paper from a project leaves it in the library. Moving it to the trash hides it from every project.
-
-If another process edits a record while you’re working on it, RefShelf keeps your draft under 待核对. Open 冲突草稿 (Conflicting draft) and choose which value to keep for each field.
-
-## Find and annotate a passage
-
-Search from 全部文献 (All papers) to cover the whole library, or select a project first to narrow the search. RefShelf looks in paper details, citation keys, tags, notes and indexed text. Click a result with a page number to open the passage. Page 1 is the first page in the PDF, including any cover sheet.
-
-In the reader, `⌘F` on Mac or `Ctrl+F` on Windows searches the open paper. You’ll see up to 500 matching lines from the pages indexed so far. Scroll, use the left and right arrow keys, or type a page number and press Enter. Click the zoom percentage to fit the page to the window. The list icon opens the PDF outline when the publisher included one.
-
-Select text and choose 高亮 (Highlight) or 笔记 (Note). If the quotation runs onto the next page, click 续选 (Continue selection) before selecting the rest. Open the notes panel in the reader to jump back to a saved passage.
-
-### Collect passages from several papers
-
-In a project, click the note icon beside the project name. You can also open 批注与笔记 in the sidebar and filter by project. Search the original text, your translation or your comments.
-
-Click a passage or page number to see the source. The chain icon copies a `refshelf://` link that opens the matching PDF version in the current library. When you copy excerpts as Markdown, each part of a quotation that spans two pages gets its own link.
-
-To cite the selected passages, choose 引用键 (Citation keys) or `\cite`. You can also export their references as BibTeX or BibLaTeX.
+</details>
 
 ### Scanned pages
 
-RefShelf uses Apple Vision on Mac and bundled Tesseract English and Simplified Chinese data on Windows. The sidebar shows how many pages are ready. You can pause indexing there or retry failed pages.
+RefShelf uses Apple Vision on Mac and Tesseract on Windows. The Windows packages include English and Simplified Chinese OCR data. If OCR fails on part of a page, you can still search its selectable text and retry the scan.
 
-Choose 框选识别 (Recognize region) and drag a rectangle around the text. On scanned pages, open OCR 校对 (Review OCR) to correct a transcription. Orange underlines flag words worth checking. Corrections survive reindexing and leave the PDF untouched. Check the reading order against the original before quoting a page with multiple columns.
+Choose 框选识别 (Recognize region) and draw a box around the text. Open OCR 校对 (Review OCR) to fix a transcription. Orange underlines mark words to check. RefShelf keeps corrections when it rebuilds the index and leaves the PDF untouched. On a page with multiple columns, check the reading order against the original before quoting it.
 
 ### English to Simplified Chinese
 
-Select an English passage and click 翻译 (Translate). Turn on 选中即译 to translate each new selection automatically. RefShelf uses Apple’s Translation framework on Mac. On Windows it uses the local WebView2 Translator when available, with an optional local Argos adapter. If no local model is available, the selection stays on your device.
+Select an English passage and press `⌘Return` or `Ctrl+Enter`. Turn on 选中即译 to translate each selection automatically. You can edit or copy the result. Save it to keep the translation beside the original in your notes.
 
-Edit, copy or save the translation. Only saved translations appear beside the original text in your notes. Offline translation on Mac still needs verification with the language pack installed.
+RefShelf uses Apple's Translation framework on Mac. Windows uses the local Translator API when available. The optional [Argos adapter](windows/rust/README.md) expects a Python environment at `%LOCALAPPDATA%\RefShelf\Translation` with `argostranslate` and an English-to-Chinese model installed. RefShelf doesn't send selections to an online translation service. Offline translation with the Mac language pack and translation on Windows still need testing.
 
-## Cite a paper or export text
+## Cite in Microsoft Word
 
-Open **…** on a paper and choose 复制引用命令 (Copy citation command). For the sample paper *Generative AI at Work*, RefShelf copies this LaTeX command.
+Open the manuscript in desktop Word, turn off Track Changes and place the cursor in the document body. Click **W** in RefShelf. On Mac, allow RefShelf to control Word when prompted. You don't need macros or a ribbon add-in.
 
-```tex
-\cite{Brynjolfsson2025}
-```
+1. Search by title, author, year, journal, DOI or citation key. Select the papers, put them in order with the arrows and enter a locator such as `p. 7` under 页码 (Page). Use 前后缀 for a prefix or suffix.
+2. Check the preview and choose 插入 (Insert). To change a citation group, select it in the panel and choose 应用 (Apply) after editing. If you move the cursor or switch documents, click the circular arrow beside the document name.
+3. Choose 插入书目 (Insert bibliography) to append the references. Use 刷新全部 (Refresh all) after moving or deleting citations, correcting a record or switching styles.
+4. Save your original as a local `.docx`. Choose 投稿副本 (Submission copy) and give the copy a new name. The copy contains plain text citations and a static bibliography. Your original keeps the editable fields. Check comments, revisions and document properties separately before submission.
 
-For a one-time export, choose 导出 BibTeX or 导出 BibLaTeX from the top-right **…** menu. Checked papers take priority. With nothing checked, the menu exports the current results. For a single paper, its own menu offers both bibliography formats and can also export the indexed text as Markdown or JSON. The JSON includes page numbers, text blocks and their positions. Check `missing` for pages that haven’t been processed.
+<details>
+<summary>Citation styles, missing records and Word support</summary>
+
+顺序编码 numbers papers in order of first appearance. Switching to 作者-年份 (Author and year) keeps locators, prefixes and suffixes. Both built-in CSL templates use general formats. Check the output against your publisher's requirements for APA or GB/T.
+
+RefShelf stores group IDs, reference details and locators in Word fields. Those fields don't include annotations, notes or PDF paths. If a paper goes missing, its citation stays visible. Choose 重新关联 (Relink) and select a replacement before refreshing.
+
+The integration uses Apple Events on Mac and COM on Windows. It handles RefShelf fields in the main document body. Word for the web, headers, footnotes and fields from other citation managers are outside its scope. Testing covered a bilingual manuscript in Word 16.85.2 on Mac. Windows Word integration remains untested.
+
+</details>
 
 ## Keep a project bibliography up to date
 
-Select a project and click the **book icon** beside the project notes button. Choose BibTeX or BibLaTeX. Both formats use the same citation keys and preserve Chinese author names and capitalization in titles. RefShelf writes UTF-8. Enter a group name such as Research and Development Team as a single author.
+Select a project and click the book icon beside its name. Choose BibTeX or BibLaTeX. 单次导出 (One-time export) writes the entire project, even during a search. For automatic updates, click 开启 (Enable) under 自动更新 and choose a new `.bib` file outside the library.
 
-| Task | Control in the project panel |
-| --- | --- |
-| Save the entire project once, even during a search | 单次导出 (One-time export) |
-| Keep a local file current | 自动更新 (Automatic updates), then 开启 (Enable). Pick a new `.bib` file outside the library. |
-| Keep a file you edited by hand and resume updates elsewhere | 换新文件 (Choose a new file). |
-| Stop updates and keep the file | 停用 (Disable) |
+<details>
+<summary>Automatic updates, manual edits and citation keys after a merge</summary>
 
-You can link one file per format to each project. A green dot marks an active link. An amber dot means the file needs attention. If you edit the file outside RefShelf, automatic writes pause.
+Each project can have one linked file per format. Both use the same citation keys and preserve Chinese author names and title capitalization in UTF-8. Enter a group author such as Research and Development Team as one name.
 
-If a merge would remove a citation key from a linked file, RefShelf pauses updates and keeps the last file intact. Use the old-to-new key mapping in the panel to update your manuscript, then choose 换新文件. New exports include one entry per merged paper.
+A green dot marks an active link. An amber dot means the file needs attention. If you edit the file by hand or a merge would remove a key, RefShelf pauses updates and leaves the file intact. After a merge, check the old and new keys in the panel, update your manuscript and choose 换新文件 (Choose a new file). A fresh export lists each merged paper once.
 
-Correcting a record, changing project membership or moving a paper to the trash updates the file. Removing the last paper empties the generated bibliography. RefShelf checks the file again when the app opens or regains focus, so changes made while it was closed appear on the next check.
+RefShelf checks the file when the app opens or regains focus. Edits to records and changes in project membership update the file. Removing the last paper empties it. Choose 停用 (Disable) to stop updates and keep the file.
+
+</details>
 
 ### Use the file in Overleaf
 
-Export the format your template expects and [upload the file to Overleaf](https://docs.overleaf.com/citing-and-references/working-with-.bib-files). The copy button in the project panel uses `References.bib`. If you rename the file, match its spelling and case in your manuscript. Upload the file again after each local update you want to use in Overleaf.
+[Upload the bibliography to Overleaf](https://docs.overleaf.com/citing-and-references/working-with-.bib-files). The examples use `References.bib`. Match the spelling and case of your filename. When your local file changes, upload the new copy to Overleaf.
 
-For **BibTeX**, place the bibliography before `\end{document}`. Keep your template’s style if it already specifies one.
+<details>
+<summary>LaTeX examples for BibTeX and BibLaTeX</summary>
+
+For BibTeX, place these commands before `\end{document}`. Keep the style specified by your template if it has one.
 
 ```tex
 \bibliographystyle{plain}
 \bibliography{References}
 ```
 
-For **BibLaTeX**, load the package once and declare the file in the preamble.
+For BibLaTeX, add these lines to the preamble, then put `\printbibliography` where you want the references to appear.
 
 ```tex
 \usepackage[backend=biber]{biblatex}
 \addbibresource{References.bib}
 ```
 
-Use `\cite{Brynjolfsson2025}` with your own key in the text. With BibLaTeX, add `\printbibliography` where the references should appear.
+In either case, use the paper's key in your text. For the sample record *Generative AI at Work*, RefShelf copies this command.
 
-## Cite in Microsoft Word
+```tex
+\cite{Brynjolfsson2025}
+```
 
-Open your manuscript in desktop Word, turn off Track Changes and place the cursor in the document body. Click **W** in RefShelf’s toolbar. On Mac, allow RefShelf to control Word when prompted. The app uses Apple Events on Mac and COM on Windows. You don’t need a ribbon add-in or macros.
+</details>
 
-1. Search by title, author, year, journal, DOI or citation key. Select one or more papers and use the arrows to reorder them. Enter a locator such as `p. 7` under 页码 (Page). Open 前后缀 to add text before or after a reference.
-2. Check the preview and choose 插入 (Insert). To edit an existing group, select it in the panel, make your changes and choose 应用 (Apply). If you move the cursor in Word, click the circular arrow beside the document name to pick up the new position.
-3. Choose 插入书目 (Insert bibliography) to append the references. After moving or deleting citations, correcting a record or changing styles, choose 刷新全部 (Refresh all). The bibliography lists each paper once.
-4. Save the original as a local `.docx`. Choose 投稿副本 (Submission copy) and give the copy a new filename. Your original keeps the editable fields. The copy contains plain text citations and a static bibliography. Check comments, revisions and document properties separately before submission.
+### Cite a paper or export text
 
-The numeric style (顺序编码) numbers papers in order of first appearance. You can switch to author-year (作者-年份) without losing page numbers, prefixes or suffixes. If your publisher requires APA or GB/T, check the output against its instructions. The built-in CSL templates use general formats.
+Open **…** on a paper and choose 复制引用命令 (Copy citation command). In project notes, select excerpts and choose 引用键 (Citation keys) or `\cite`. Each paper appears once in the command.
 
-Word fields store group IDs, bibliographic details and locators. Notes, annotations and PDF paths stay out of those fields. If a library entry is missing, RefShelf preserves the visible citation. Choose 重新关联 (Relink) and select a replacement before refreshing.
-
-This integration covers RefShelf citations in the main document body. It excludes Word for the web, headers, footnotes and fields from other citation managers. The Mac integration was tested with a bilingual manuscript in Word 16.85.2. Desktop Word on Windows still needs a test.
+Use 导出 BibTeX or 导出 BibLaTeX in the top-right **…** menu to export checked papers. With none checked, you get the current results. A paper's own menu also exports its indexed text as Markdown or JSON. JSON includes page numbers, text blocks and positions. Check `missing` for pending pages and `unavailable` for pages with extraction errors.
 
 ## Back up and restore a library
 
-Click **…** beside the library name at the bottom left and choose **定位当前文献库** to locate your working folder. Keep the working library on a local disk. Each copy has its own edits. This version has no NAS sync.
+Click **…** beside the library name at the bottom left. Choose 定位当前文献库 to locate the working folder. Keep it on a local disk. Separate copies have independent edits, and v1.1.0 has no NAS sync.
 
-| Platform | Default library on a new installation | Switch back to an existing library |
+| Platform | Default library | Open an existing library |
 | --- | --- | --- |
 | Mac | `~/Library/Application Support/RefShelf/我的文献库` | 打开文献库 |
 | Windows | `%LOCALAPPDATA%\RefShelf\Library` | 打开本机文献库 |
 
-On Mac, RefShelf can reuse an existing Paper Reader library and open legacy `paperreader://` links. Uninstalling RefShelf on Windows leaves the default library in place.
+1. Choose 备份文献库 (Back up library). Save outside the working library, preferably on another disk. Give the folder a new name on Mac or select an empty folder on Windows. 定位最近备份 locates the latest backup on this computer.
+2. Choose 从备份恢复副本 (Restore a copy), also available if the library won't open. Select the backup containing `library.sqlite` and `files`. Choose a new location outside both the library and the backup. Name a new folder on Mac or select another empty folder on Windows.
+3. RefShelf checks the database and PDF hashes before opening the copy. Check the library name and open a paper to verify its notes. If verification fails, keep the backup intact and try another complete snapshot. To switch back, open the original folder using the command in the table.
 
-1. To make a backup, choose **备份文献库**. Pick a location outside the working library, preferably on another disk. On Mac, enter a new folder name. On Windows, select an empty folder. **定位最近备份** locates the latest backup saved on this computer.
-2. To restore a copy, choose **从备份恢复副本**. This button also appears if the library fails to open. Select the backup folder that contains `library.sqlite` and `files`. Pick a location outside both the working library and the backup. Enter a new folder name on Mac or select a different empty folder on Windows.
-3. RefShelf checks the database and PDF hashes before opening the restored library. Check the name in the sidebar, then open a paper and read its notes. If a check fails, keep the backup intact and try another complete snapshot. To switch back, use the command in the table and select the original working folder.
+Keep the whole backup together. The database contains your references, projects, tags, notes and citation keys. The `files` folder holds the PDFs your annotations point to. Replacing a PDF breaks the hash check. Older `library.sqlite-before-import-…` files contain only the database.
 
-Keep the entire backup folder together. The database holds paper details, projects, tags, notes, annotations and citation keys. The `files` folder holds the managed PDFs. The older `library.sqlite-before-import-…` upgrade copy contains only the database. Replacing a managed PDF breaks the hash check that connects your annotations to the original pages.
-
-Back up Word manuscripts and exported `.bib` files separately. Set up automatic bibliography updates again for the restored library. On Mac, reading positions and zoom levels stay in local preferences.
+Save Word documents and exported bibliographies separately. Set up automatic bibliography updates again for the restored library. On Mac, reading positions and zoom levels live in preferences. The Mac app can also reopen a Paper Reader library and handle `paperreader://` links. Uninstalling the Windows app leaves the default library in place.
 
 ## Use the CLI or an MCP client
 
-Open a library in RefShelf, create a project and add a paper. The command-line interface (CLI) and Model Context Protocol (MCP) server use the last library you opened. They can index PDFs with the reader closed. You’ll need a logged-in desktop session to approve each task.
+The command-line interface (CLI) and Model Context Protocol (MCP) server use the last library you opened. Add a paper to a project first. You can close the reader, but stay logged in to approve each task on the desktop.
 
-On Mac, run the binary inside the installed app.
+Each approval covers one project for up to ten minutes. Check the papers and permissions in the dialog before granting access. A client can forward the text it receives to a model.
+
+### Mac CLI
+
+Run the binary inside the installed app.
 
 ```sh
 "/Applications/RefShelf.app/Contents/MacOS/RefShelf" --cli
@@ -225,7 +247,7 @@ $root = Join-Path $env:LOCALAPPDATA 'Programs\RefShelf Native'
 
 ### Read a paper from the CLI
 
-Send one JSON object per line in the same process. Replace `Review` with your project name. After the first line, check the project and permissions in the desktop dialog. Choose 允许本次任务 (Allow this task) before sending the search request.
+Keep the same process open and send one JSON object per line. Replace `Review` with your project name. After the first line, choose 允许本次任务 (Allow this task) in the desktop dialog before sending the search.
 
 ```jsonl
 {"op":"authorize","project":"Review","permissions":["metadata","evidence"]}
@@ -242,38 +264,48 @@ Copy an `id` from the returned `items` and replace each occurrence of `PAPER_ID`
 {"op":"end"}
 ```
 
+<details>
+<summary>Read a section or check for missing pages</summary>
+
 To read a section, replace `"page":1` with a heading from `sections`, such as `"section":"3. Results"`. RefShelf uses the PDF outline when available and looks for headings in indexed text otherwise. Add `"paragraph":1` for a single paragraph. A section response covers up to two pages. Pass the value of `continuation` as `cursor` to get the next pages.
 
-An empty search result can mean the text hasn’t been indexed yet. Each `evidence` request can index up to two more pages. When `incomplete` is true, check `missing` for pending pages and `unavailable` for pages RefShelf couldn’t read. If you know the page number, request it directly to index that page first. On Windows, a client with `fulltext` permission can request all remaining pages in one call.
+An empty search result can mean the text hasn't been indexed yet. Each `evidence` request can index up to two more pages. When `incomplete` is true, check `missing` for pending pages and `unavailable` for errors or partial OCR results. A page in `unavailable` can still have searchable text. If you know the page number, request it directly to index that page first. On Windows, a client with `fulltext` permission can request all remaining pages in one call.
 
-Each hit includes a `refshelf://` link. For uncertain OCR matches, the link opens the page without marking a specific line. Send `end` to revoke access. On Mac, press `Ctrl-D` to exit the CLI.
+Each hit includes a `refshelf://` link. For uncertain OCR matches, the link opens the page without marking a specific line. On Mac, press `Ctrl-D` to exit the CLI.
+
+</details>
 
 ### Connect an MCP client
 
-Configure a local stdio server in your client. Use absolute paths and pass each argument separately. Call the `paper` tool with the same JSON objects as the CLI.
+Configure a local stdio server in your client. Pass `--mcp` as a separate argument. Call the `paper` tool with the same JSON objects as the CLI.
 
 | System | Command | Arguments, in order |
 | --- | --- | --- |
 | Mac | `/Applications/RefShelf.app/Contents/MacOS/RefShelf` | `--mcp` |
-| Windows | Absolute path to `refshelf-agent.exe` | `--mcp` |
+| Windows | `C:\Users\Ada\AppData\Local\Programs\RefShelf Native\refshelf-agent.exe` | `--mcp` |
+
+Replace `Ada` with your Windows account folder or use the full path to the Agent in your extracted ZIP.
 
 ### What an approval allows
 
-Each approval covers one project for up to ten minutes. It ends when the client sends `end` or the process exits. Review the client, permissions and papers in the dialog. Include `ids` in `authorize` to limit access to specific papers. Papers added later need a new approval, including PDFs the client just imported.
+Include `ids` in `authorize` to limit access to specific papers. Papers added later need a new approval, including PDFs the client just imported. Sending `end` or exiting the process ends the task. RefShelf permissions don't restrict a client's separate access to files on your computer.
 
 To revoke access on Mac, click the book icon in the menu bar. On Windows, choose 结束所有本机授权 (End all local grants) in the library menu to revoke all active sessions.
+
+<details>
+<summary>Permissions and operations</summary>
 
 | Permission | Operations |
 | --- | --- |
 | `metadata` | Search records with `search`, fetch one with `get`, or call `cite` with `key`, `author-year`, `reference`, or `latex` as the style. |
 | `evidence` | List sections, search a paper or section, and read pages or paragraphs with source links. |
-| `fulltext` | Retrieve the paper’s indexed Markdown and page data with `fulltext`. |
+| `fulltext` | Retrieve the paper's indexed Markdown and page data with `fulltext`. |
 | `bib` | Return BibTeX with `export` or `cite`. Pass `"style":"biblatex"` for BibLaTeX. Both return text in `bib`. Only the desktop app can link a project to a file. |
 | `year` | Fill a blank publication year. Supply the record version and a source. |
 | `import` | Copy the PDFs listed in the approval dialog into the specified project. |
 | `merge` | Compare and combine the approved pairs of papers in the direction shown. |
 
-An external client can forward the text it receives to a model. These permissions govern the RefShelf interface. They don’t restrict a client’s separate access to files on your computer.
+</details>
 
 <details>
 <summary>Examples of importing, merging and undoing changes</summary>
@@ -287,17 +319,19 @@ Replace `Review` with your project name. Use the same absolute file path in `aut
 {"op":"audit","operationID":"lee-01"}
 ```
 
-The preview shows the proposed key and where each field came from. A duplicate leaves the existing paper and its projects untouched. To reverse this import, send `{"op":"undo","operationID":"lee-01"}` before ending the task. RefShelf moves the new paper to the trash if it hasn’t been edited. The original PDF stays in place.
+The preview shows the proposed key and where each field came from. A duplicate leaves the existing paper and its projects untouched. To reverse this import, send `{"op":"undo","operationID":"lee-01"}` before ending the task. RefShelf moves the new paper to the trash if it hasn't been edited. The original PDF stays in place.
 
-For a merge, the Mac dialog shows which paper to keep and which one to attach. RefShelf requires matching DOIs and the current version of each record. Similar titles alone leave the papers separate. A merge fills gaps in the author, year, or journal fields. Open the retained paper’s details and click 附件 (Attachment) to read the other PDF with its notes. Search for the old citation key to export it again.
+For a merge, check which paper to keep and which one to attach in the approval dialog. RefShelf requires matching DOIs and the current version of each record. Similar titles alone leave the papers separate. A merge fills gaps in the author, year, or journal fields. Open the retained paper's details and click 附件 (Attachment) to read the other PDF with its notes. Search for the old citation key to export it again.
 
-Retrying the same `apply` request with the same `operationID` returns the original result. Use a fresh ID for a new batch. If you edit a paper after a merge, `undo` leaves both records alone and reports a conflict. The [local protocol reference](mac/Contract.md) includes merge examples in Chinese. The library backup includes the audit history and source paths.
+Within the approved project, retrying the same `apply` request with the same `operationID` returns the original result. Use a fresh ID for a new batch. If you edit a paper after a merge, `undo` leaves both records alone and reports a conflict. The [protocol reference](mac/Contract.md) includes merge examples in Chinese. Backups include audit history and source paths.
+
+To audit or undo a change, approve the original project and the required permissions. On Mac, RefShelf refuses to replay, audit or undo older year corrections if their history doesn't identify the project.
 
 </details>
 
 ## Development
 
-Both apps use [Glisse](https://github.com/0kzh/glisse), React and PDF.js. On Mac, a Swift host loads the interface in a WKWebView. The native Windows host is a Rust x64 executable using the Evergreen WebView2 Runtime, PDFium and Tesseract.
+Both apps use [Glisse](https://github.com/0kzh/glisse), React and PDF.js. On Mac, a Swift host loads the interface in a WKWebView. The Windows app runs in WebView2. Its Rust desktop host and Agent share SQLite, PDFium and Tesseract.
 
 ### Build and open the app
 
@@ -313,15 +347,13 @@ open "build/RefShelf.app"
 
 Run `npm run release` to create the Mac installer and ZIP. The [packaging script](scripts/release.sh) compares the installed payload with the app in the ZIP.
 
-The revised app rebuilds older text indexes in the background on first use. Search results may be incomplete until indexing finishes. If OCR fails on a page that also has selectable text, the reader keeps the text and offers a retry.
-
 ### Preview the Windows WebView2 window
 
-On Windows with the Rust x64 toolchain and Evergreen WebView2 Runtime installed, run `npm ci` and then `npm run preview:windows -- --library-copy "C:\Backups\RefShelf"`. The [preview](windows/rust/README.md) restores a backup into a temporary library and discards local changes on exit.
+Install WebView2 Evergreen and the Windows build tools below. Run `npm ci` and then `npm run preview:windows -- --library-copy "C:\Backups\RefShelf"` with your backup path. The [preview](windows/rust/README.md) restores a temporary library and discards changes on exit.
 
 ### Build the native Windows app
 
-Use Windows x64 with the MSVC toolchain, Node.js 24, 7-Zip, Bash and NSIS, or cross-compile on macOS with LLVM-MinGW. Keep the optional PDF.js dependencies installed.
+On Windows x64, use Visual Studio Developer PowerShell with the Windows SDK and the Rust MSVC toolchain. Install Node.js 24, Git Bash and 7-Zip. Packaging also requires NSIS 3. Keep the optional PDF.js dependencies installed. For cross-compilation on macOS, see the [LLVM-MinGW setup](windows/rust/README.md).
 
 ```sh
 npm ci --ignore-scripts
@@ -336,7 +368,7 @@ The [Windows packaging script](scripts/windows-release.mjs) produces the native 
 | macOS | `build/release/v1.1.0/` |
 | Windows native | `build/release/v1.1.0-windows-native/` |
 
-The previous Windows package is retained separately. The native directory contains the v1.1.0 installer, app ZIP, connector ZIP, `INSTALL.txt` and `SHA256SUMS.txt`. Existing output is preserved, and the script does not publish to GitHub.
+Each directory contains the installer, app ZIP, connector ZIP, `INSTALL.txt` and `SHA256SUMS.txt`. Both scripts stop if the output directory already exists. Neither publishes to GitHub.
 
 <details>
 <summary>Choose a check for your change</summary>
@@ -361,8 +393,8 @@ The previous Windows package is retained separately. The native directory contai
 | --- | --- |
 | [windows/rust/src/](windows/rust/src/) | Native window, library, indexing, CLI and MCP |
 | [windows/bridge.js](windows/bridge.js), [windows/metadata.js](windows/metadata.js) and [windows/parse-bib.js](windows/parse-bib.js) | WebView bridge, bibliography parsing and metadata responses |
-| [windows/pdf.ts](windows/pdf.ts) | PDFium-facing page extraction helpers |
-| [web/Bibliography.tsx](web/Bibliography.tsx), [mac/ProjectBib.swift](mac/ProjectBib.swift) and [windows/project-bib.mjs](windows/project-bib.mjs) | Project files, local preferences, conflict checks and replacement |
+| [windows/rust/src/index.rs](windows/rust/src/index.rs) and [windows/pdf.ts](windows/pdf.ts) | PDFium indexing and PDF.js text layout helpers |
+| [web/Bibliography.tsx](web/Bibliography.tsx), [mac/ProjectBib.swift](mac/ProjectBib.swift) and [windows/rust/src/bib.rs](windows/rust/src/bib.rs) | Project files, local preferences, conflict checks and replacement |
 | [web/word/](web/word/), [mac/Word.swift](mac/Word.swift), [mac/Word.applescript](mac/Word.applescript) and [windows/word.ps1](windows/word.ps1) | Citation groups, built-in CSL styles and Word document operations |
 | [mac/App.swift](mac/App.swift) and [web/native.ts](web/native.ts) | Window, file dialogs, and messages between Swift and the web view |
 | [mac/Library.swift](mac/Library.swift) | SQLite records, PDF storage, citation keys, and backups |
