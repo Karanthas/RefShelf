@@ -1,0 +1,58 @@
+RefShelf 1.0.0  ·  安装与恢复  /  Installation and recovery
+
+升级前先备份文献库，再退出 RefShelf。安装包和应用 ZIP 任选一个。
+
+Mac  ·  Apple Silicon，macOS 26 或更高版本
+打开 .pkg 安装到「应用程序」，或解压 macOS ZIP，把 RefShelf.app 拖入「应用程序」。
+首次使用的默认库在 ~/Library/Application Support/RefShelf/我的文献库。
+
+Windows  ·  x64，需 Microsoft Edge
+运行安装程序 .exe，或完整解压 Windows ZIP 后打开 RefShelf.exe。
+要用浏览器扩展或从笔记链接返回原文，请选安装程序。
+默认库在 %LOCALAPPDATA%\RefShelf\Library。卸载应用会保留默认库。
+
+备份与恢复
+1. 点左下角库名旁的「…」，用「定位当前文献库」确认原库位置。
+2. 选「备份文献库」。在库外另存一份。Mac 输入新目录名，Windows 选空目录。
+   「定位最近备份」可找到这台电脑上最近一次保存的备份。请保留整个目录。
+3. 选「从备份恢复副本」。原库打不开时，启动页也有此按钮。
+   先选含 library.sqlite 和 files 的备份目录，再选原库与备份之外的位置。
+   Mac 输入新目录名，Windows 另选一个空目录。校验通过后自动打开副本。
+4. 核对库名，打开一篇论文查看批注。要切回原库，用「打开文献库」
+   或 Windows 上的「打开本机文献库」选择原目录。两个库后续的编辑相互独立。
+
+请将工作库放在本机磁盘上。不要直接编辑备份或将工作库放在共享目录。
+Word 稿件、导出的 .bib 和本机自动更新设置需另行保留。副本需重新绑定 .bib。
+
+
+RefShelf 1.0.0  ·  Installation and recovery
+
+Back up your library and quit RefShelf before upgrading. Choose one download.
+
+Mac  ·  Apple Silicon, macOS 26 or later
+Open the .pkg to install RefShelf in Applications, or extract the macOS ZIP
+and drag RefShelf.app to Applications.
+Default library  ~/Library/Application Support/RefShelf/我的文献库
+
+Windows  ·  x64 with Microsoft Edge
+Run the .exe installer, or extract the entire Windows ZIP and open RefShelf.exe.
+Choose the installer for browser capture and links back to a passage.
+Default library  %LOCALAPPDATA%\RefShelf\Library
+Uninstalling the app leaves this library in place.
+
+Back up and restore
+1. Click … beside the library name at the bottom left. Choose 定位当前文献库
+   to locate the working folder. Keep track of it so you can switch back.
+2. Choose 备份文献库. Save outside the library. Name a new folder on Mac
+   or choose an empty folder on Windows. 定位最近备份 locates the latest
+   backup saved on this computer. Keep the entire folder together.
+3. Choose 从备份恢复副本. This button also appears if the library fails to open.
+   Select the backup folder containing library.sqlite and files. Pick a location
+   outside both the library and the backup. Name a new folder on Mac or choose
+   a different empty folder on Windows. RefShelf checks the copy and opens it.
+4. Check the library name, then open a paper and check its notes. To switch
+   back, choose 打开文献库 on Mac or 打开本机文献库 on Windows and select the
+   original working folder. Changes in either copy stay in that copy.
+
+Work on a local disk. Keep the backup untouched. Save Word manuscripts and
+exported .bib files separately. Set up automatic exports again in the new copy.

@@ -5,7 +5,7 @@ app="build/RefShelf.app"
 out="$app/Contents"
 mkdir -p "$out/MacOS" "$out/Resources" build/cache
 cp mac/Info.plist "$out/Info.plist"
-cp mac/RefShelf.icns "$out/Resources/"
+cp mac/RefShelf.icns mac/Word.applescript INSTALL.txt "$out/Resources/"
 mkdir -p "$out/Resources/Licenses"
 for lib in glisse react react-dom scheduler pdfjs-dist; do
   cp "node_modules/$lib/LICENSE" "$out/Resources/Licenses/$lib.txt"

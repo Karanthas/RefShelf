@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>收录到 RefShelf</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <img src="refshelf.png" width="36" height="36" alt="">
+    <div><strong>RefShelf</strong><span>收录当前文献</span></div>
+  </header>
+  <main>
+    <p id="status" role="status">正在读取当前页面…</p>
+    <section id="results" aria-label="可收录的文献"></section>
+    <a id="import" class="primary" hidden>在 RefShelf 中预览</a>
+  </main>
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -1,13 +1,16 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Button, Checkbox, Dialog, Glass, Input, Menu, SearchField, SegmentedControl, Spinner } from 'glisse'
-import { call, copy, isNative, type Paper, type Hit, type Library, type Report } from './native'
+import { Button, Checkbox, ContextMenu, Dialog, Glass, Input, Menu, SearchField, SegmentedControl, Select, Spinner, type MenuEntry } from 'glisse'
+import { call, copy, isNative, isWindows, type Paper, type Hit, type Library, type Reference, type Report } from './native'
 import { Icon, PaperStack, type IconName } from './Icons'
+import { Excerpt, excerpts, matchesNote, quoteText } from './Notes'
+import Bibliography, { BibliographyButton, projectPapers, type BibFormat, type BibLink } from './Bibliography'
 import logo from './refshelf.png'
 import './style.css'
 
 const Reader = lazy(() => import('./Reader'))
-const empty: Library = {name:'我的文献库', projects:[], papers:[]}
+const WordPanel = lazy(() => import('./word/WordPanel'))
+const empty: Library = {name:'我的文献库', projects:[], papers:[], pending:[]}
 const sections = [
   ['all','全部文献'], ['inbox','收件箱'], ['star','收藏'], ['note','批注与笔记'], ['review','待核对'], ['trash','回收站']
 ] as const
@@ -18,19 +21,45 @@ function belongs(p: Paper, section: string) {
   if (section.startsWith('tag:')) return p.tags.includes(section.slice(4))
   if (section === 'inbox') return !p.projects.length
   if (section === 'star') return p.favorite
-  if (section === 'note') return p.marks.length > 0
   if (section === 'review') return !!p.needsReview || !!p.drafts?.length || !!p.related?.length || p.marks.some(m=>m.hash !== p.hash)
   return true
 }
+function withoutMergedSources(papers: Paper[]) {
+  const targets = new Set(papers.filter(p=>!p.trashed).map(p=>p.id))
+  return papers.filter(p=>p.trashed || p.drafts?.length || !p.mergedInto || !targets.has(p.mergedInto))
+}
 const describe = (e:unknown) => e instanceof Error ? e.message : String(e)
 const splitTags = (text: string) => text.split(/[,，、;；]/).map(s=>s.trim()).filter(Boolean)
+const safeHost = (url:string) => { try { return new URL(url).host } catch { return url } }
+async function entryFiles(entry:FileSystemEntry):Promise<File[]> {
+  if(entry.isFile)return [await new Promise<File>((resolve,reject)=>(entry as FileSystemFileEntry).file(resolve,reject))]
+  if(!entry.isDirectory)return []
+  const reader=(entry as FileSystemDirectoryEntry).createReader(), children:FileSystemEntry[]=[]
+  for(;;) {
+    const batch=await new Promise<FileSystemEntry[]>((resolve,reject)=>reader.readEntries(resolve,reject))
+    if(!batch.length)break
+    children.push(...batch)
+  }
+  return (await Promise.all(children.map(entryFiles))).flat()
+}
+async function droppedPDFs(data:DataTransfer) {
+  const entries=[...data.items].map(item=>item.webkitGetAsEntry?.()).filter((entry):entry is FileSystemEntry=>!!entry)
+  const files=entries.length?(await Promise.all(entries.map(entryFiles))).flat():[...data.files]
+  return files.filter(file=>/\.pdf$/i.test(file.name))
+}
+const windowsImport=()=>import('./WindowsImport')
+async function resumeWindowsQueue(){return (await windowsImport()).resumeWindowsIndexing()}
 
 function App() {
   const [lib, setLib] = useState(empty)
+  const [hasBackup, setHasBackup] = useState(false)
+  const [activeGrants, setActiveGrants] = useState(0)
   const [section, setSection] = useState('all')
+  const [noteProject, setNoteProject] = useState('')
   const [query, setQuery] = useState('')
   const [hits, setHits] = useState<Hit[]>([])
   const [grid, setGrid] = useState(false)
+  const [compact, setCompact] = useState(false)
   const [sort, setSort] = useState('最近添加')
   const [side, setSide] = useState(true)
   const [selected, setSelected] = useState<string[]>([])
@@ -41,13 +70,30 @@ function App() {
   const [busy, setBusy] = useState('')
   const [notice, notify] = useState('')
   const [errors, setErrors] = useState<Report['errors']>([])
+  const [importOpen, setImportOpen] = useState(false)
+  const [importText, setImportText] = useState<string>()
+  const [references, setReferences] = useState<Reference[]>([])
+  const [referenceSelection, setReferenceSelection] = useState<string[]>([])
+  const [acceptedKeys, setAcceptedKeys] = useState<string[]>([])
+  const [webImport, setWebImport] = useState(false)
+  const [importProject, setImportProject] = useState('')
   const [drag, setDrag] = useState(false)
   const [startupError, setStartupError] = useState('')
   const [progress, setProgress] = useState({done:0,total:0,failed:0,paused:false,error:''})
+  const [wordOpen, setWordOpen] = useState(false)
+  const [wordSeed, setWordSeed] = useState<string[]>([])
+  const [bibOpen, setBibOpen] = useState(false)
+  const [bibLinks, setBibLinks] = useState<BibLink[]>([])
+  const [bibGeneration, setBibGeneration] = useState(0)
   const [limit, setLimit] = useState(60)
   const input = useRef<HTMLInputElement>(null)
   const list = useRef<HTMLDivElement>(null)
+  const busyLock = useRef(false)
+  const libraryGeneration = useRef(0)
+  const pauseLookups = useRef(false)
   const project = section.startsWith('project:') ? section.slice(8) : undefined
+  const notes = section === 'note'
+  const searchLabel = notes ? '搜索摘录、译文或文献' : '搜索文献或正文'
   const title = project || (section.startsWith('tag:') ? section.slice(4) : sections.find(s=>s[0]===section)?.[1])
   const opened = lib.papers.find(p=>p.id===reader?.id)
   const detail = lib.papers.find(p=>p.id===details)
@@ -56,27 +102,86 @@ function App() {
   const tags = [...new Set(active.flatMap(p=>p.tags))].sort()
   const loading = progress.done + progress.failed < progress.total && !progress.error
   const visible = useMemo(()=>{
+    if (notes) return []
     const byID = new Map(hits.map(h=>[h.id,h]))
-    const filtered = lib.papers.filter(p=>belongs(p,section)).flatMap(p=>{
+    const matches = lib.papers.filter(p=>belongs(p,section)).flatMap(p=>{
       if (!term) return [{p, hit:undefined as Hit|undefined}]
-      const meta = [p.title,p.authors,p.journal,p.year,p.doi,p.key,...p.tags,...p.projects].join(' ').toLowerCase()
-      const mark = p.marks.find(m=>[m.text,m.translation,m.note,...(m.segments||[]).map(s=>s.text)].join(' ').toLowerCase().includes(term))
+      const meta = [p.title,p.authors,p.journal,p.year,p.doi,p.key,p.originalKey,p.origin,p.url,...(p.otherURLs??[]),p.arxiv,p.pmid,...p.tags,...p.projects].join(' ').toLowerCase()
+      const mark = p.marks.find(m=>matchesNote(m,term))
       const segment=mark?.segments?.find(s=>s.text.toLowerCase().includes(term)) ?? mark
       const hit = mark && segment ? {id:p.id, hash:mark.hash, page:segment.page, text:mark.note||segment.text, box:segment.boxes[0], ocr:false} : byID.get(p.id)
       return meta.includes(term) || hit ? [{p,hit}] : []
     })
+    const visibleIDs = new Set(withoutMergedSources(matches.map(({p})=>p)).map(p=>p.id))
+    const filtered = matches.filter(({p,hit})=>visibleIDs.has(p.id) || hit || p.key.toLowerCase()===term)
     if (sort === '发表年份') filtered.sort((a,b)=>b.p.year.localeCompare(a.p.year))
     if (sort === '题名') filtered.sort((a,b)=>a.p.title.localeCompare(b.p.title,'zh-Hans'))
     return filtered
   },[lib,section,hits,term,sort])
-  const picked = visible.map(({p})=>p).filter(p=>selected.includes(p.id))
-  const targets = picked.length ? picked : visible.map(({p})=>p)
+  const entries = useMemo(()=>notes ? excerpts(lib.papers,noteProject,term) : [],[lib,notes,noteProject,term])
+  const chosen = new Set(selected)
+  const checked = entries.filter(entry=>chosen.has(entry.id))
+  const picked = visible.map(({p})=>p).filter(p=>chosen.has(p.id))
+  const targets = notes ? [...new Set((checked.length ? checked : entries).map(entry=>entry.paper))]
+                        : picked.length ? picked : visible.map(({p})=>p)
+  const count = notes ? entries.length : visible.length
+  const mixedReferenceProjects = !webImport && new Set(references.map(item=>item.project??'')).size>1
+
+  useEffect(()=>{if(isWindows)document.documentElement.dataset.platform='windows'},[])
+
+  const syncBibliography = useCallback(async () => {
+    if (!isNative || startupError || lib === empty) return
+    const generation = libraryGeneration.current
+    const next = await call<BibLink[]>('bibSync')
+    if (generation === libraryGeneration.current) setBibLinks(next)
+  }, [lib, startupError])
+  useEffect(() => {
+    void syncBibliography().catch(e => notify(describe(e)))
+  }, [syncBibliography])
+  useEffect(() => {
+    const focus = () => void syncBibliography().catch(e => notify(describe(e)))
+    window.addEventListener('focus', focus)
+    return () => window.removeEventListener('focus', focus)
+  }, [syncBibliography])
+  useEffect(() => setBibOpen(false), [project])
 
   const refresh = useCallback(async()=>{
     const snapshot = await call<Library>('snapshot')
     setLib(snapshot)
     setStartupError('')
+    return snapshot
   },[])
+  const resumeCurrentLibrary=useCallback(async(generation=libraryGeneration.current)=>{
+    if(!isWindows)return
+    await resumeWindowsQueue()
+    if(generation===libraryGeneration.current)await refresh()
+  },[refresh])
+  useEffect(()=>{
+    if (!isWindows) return
+    const updateGrants=(event:Event)=>setActiveGrants((event as CustomEvent<number>).detail)
+    const changed=()=>{
+      const generation=libraryGeneration.current
+      void refresh().then(()=>{
+        if(generation===libraryGeneration.current)return resumeCurrentLibrary(generation)
+      }).catch(e=>notify(describe(e)))
+    }
+    window.addEventListener('papergrants',updateGrants)
+    window.addEventListener('paperchanged',changed)
+    return ()=>{
+      window.removeEventListener('papergrants',updateGrants)
+      window.removeEventListener('paperchanged',changed)
+    }
+  },[refresh,resumeCurrentLibrary])
+  useEffect(()=>{
+    const receive=(event:Event)=>{
+      const rows=(event as CustomEvent<Reference[]>).detail||[]
+      if (!rows.length) return
+      pauseLookups.current=true
+      showReferences(rows,true)
+    }
+    window.addEventListener('paperimport',receive)
+    return ()=>window.removeEventListener('paperimport',receive)
+  },[project,noteProject])
   useEffect(()=>{
     if (!isNative) return
     const jump = async(event:Event)=>{
@@ -84,15 +189,20 @@ function App() {
       try {
         const library = await call<Library>('snapshot')
         const p = library.papers.find(p=>p.id===hit.id && !p.trashed)
-        if (!p || p.hash!==hit.hash || hit.page>p.pages) return notify('当前文献库中找不到对应版本')
+        if (!p || p.hash!==hit.hash || !Number.isInteger(hit.page) || hit.page<1 || hit.page>p.pages) return notify('当前文献库中找不到对应版本或页码')
+        if (!hit.box) notify('原文位置待核，已定位到整页')
         setLib(library)
         setReader({id:p.id,hit})
       } catch(e) { notify(describe(e)) }
     }
     window.addEventListener('paperhit',jump)
-    refresh().then(()=>call('ready')).catch(e=>setStartupError(describe(e)))
+    void call<boolean>('hasBackup').then(setHasBackup).catch(e=>notify(describe(e)))
+    refresh().then(async()=>{
+      await call('ready')
+      if(isWindows) void resumeCurrentLibrary().catch(e=>notify(describe(e)))
+    }).catch(e=>setStartupError(describe(e)))
     return ()=>window.removeEventListener('paperhit',jump)
-  },[refresh])
+  },[refresh,resumeCurrentLibrary])
   useEffect(()=>{
     if (!notice) return
     const t = setTimeout(()=>notify(''),3100)
@@ -113,62 +223,214 @@ function App() {
   },[lib])
   useEffect(()=>{
     setHits([])
-    if (!term || !isNative) return
+    if (notes || !term || !isNative) return
     let live = true
     const t = setTimeout(()=>call<Hit[]>('search',{query:term}).then(h=>{if(live)setHits(h)}).catch(e=>notify(describe(e))),160)
     return ()=>{live=false;clearTimeout(t)}
-  },[term,lib,progress.done])
+  },[term,lib,progress.done,notes])
   useEffect(()=>{
     setSelected([]); setDetails('');setLimit(60)
     list.current?.scrollTo(0,0)
-  },[term,section])
-  function go(value:string) { setSection(value); setQuery(''); setReader(undefined) }
-  async function run(label:string, action:()=>Promise<void>) {
-    if (busy) return
-    setBusy(label)
-    try { await action() } catch(e) { notify(describe(e)) } finally { setBusy('') }
+  },[term,section,noteProject])
+  function clearErrors(){
+    setErrors([])
+    if(isWindows)void windowsImport().then(importer=>importer.clearFailedPDFs())
   }
-  function switchLibrary(op:string) {
-    void run('打开文献库',async()=>{
-      const next=await call<Library|null>(op)
-      if (!next) return
+  function go(value:string, scope='') {
+    setSection(value); setNoteProject(scope); setQuery(''); setReader(undefined)
+    if (value==='review' && lib.pending?.length) showReferences(lib.pending)
+  }
+  async function run(label:string, action:()=>Promise<void>) {
+    if (busyLock.current) return
+    busyLock.current=true
+    setBusy(label)
+    try { await action() } catch(e) { notify(describe(e)) } finally { busyLock.current=false;setBusy('') }
+  }
+  function switchLibrary(op:'openLibrary'|'newLibrary'|'restore') {
+    void run(op==='restore'?'正在恢复副本':'打开文献库',async()=>{
+      if(isWindows)(await windowsImport()).cancelWindowsIndexing()
+      const next=await call<Library|null>(op).catch(error=>{
+        if(isWindows&&!startupError)void resumeCurrentLibrary().catch(e=>notify(describe(e)))
+        throw error
+      })
+      if (!next) {if(isWindows&&!startupError)void resumeCurrentLibrary().catch(e=>notify(describe(e)));return}
+      const generation=++libraryGeneration.current
+      clearErrors()
+      setImportOpen(false);setReferences([]);setReferenceSelection([]);setAcceptedKeys([]);setWebImport(false)
       go('all');setSelected([]);setDetails('');setStartupError('');setLib(next)
+      setBibOpen(false);setBibLinks([])
+      if (isWindows || startupError) await call('ready')
+      if (isWindows) void resumeCurrentLibrary(generation).catch(e=>notify(describe(e)))
+      if (op==='restore') notify(`已打开恢复副本 · ${next.name}`)
     })
   }
   function ingest(op='import', token?:string) {
+    if(isWindows&&(op==='import'||op==='folder'||op==='retryImport')) {
+      void run('正在导入 PDF',async()=>{
+        const destination=project||noteProject||undefined
+        const importer=await windowsImport()
+        const reports=token?[await importer.retryWindowsPDF(token)]:await importer.importPickedPDFs(op==='folder',destination)
+        if(!reports.length)return
+        await refresh();go(destination?'project:'+destination:'all')
+        void resumeCurrentLibrary().catch(e=>notify(describe(e)))
+        const added=reports.reduce((sum,result)=>sum+result.added,0),duplicates=reports.reduce((sum,result)=>sum+result.duplicates,0)
+        const failures=reports.flatMap(result=>result.errors)
+        setErrors(old=>token?old.flatMap(item=>item.token===token?failures:[item]):failures)
+        notify([added&&`已导入 ${added} 篇`,duplicates&&`跳过 ${duplicates} 篇重复文献`].filter(Boolean).join(' · ')||'没有新增文献')
+      })
+      return
+    }
     void run('正在导入',async()=>{
-      const result=await call<Report|null>(op,{project,token})
+      const destination = project || noteProject || undefined
+      const result=await call<Report|null>(op,{project:destination,token})
       if (!result) return
       await refresh()
-      if(result.added) {go(project ? section : 'all');setDetails('');setSelected([])}
+      if(result.added) {go(destination ? 'project:'+destination : 'all');setDetails('');setSelected([])}
       setErrors(old=>token ? old.flatMap(item=>item.token===token ? result.errors : [item]) : result.errors)
       if(result.added || result.duplicates) notify([result.added && `已导入 ${result.added} 篇`,result.duplicates && `跳过 ${result.duplicates} 篇重复文献`].filter(Boolean).join(' · '))
     })
   }
+  function showReferences(rows:Reference[], fromWeb=false) {
+    setWebImport(fromWeb);setReferences(rows);setAcceptedKeys([]);setImportText(undefined)
+    setReferenceSelection(rows.filter(item=>!item.pending&&!item.error&&!item.keyConflict&&!item.duplicate).map(item=>item.token))
+    const destinations=[...new Set(rows.map(item=>item.project??''))]
+    setImportProject(fromWeb?(project||noteProject||''):destinations.length===1?destinations[0]:'__mixed__')
+    setImportOpen(true)
+  }
+  function replaceReference(updated:Reference, select=true) {
+    setReferences(rows=>rows.map(row=>row.token===updated.token?updated:row))
+    setAcceptedKeys(rows=>rows.filter(token=>token!==updated.token))
+    setReferenceSelection(rows=>{
+      const without=rows.filter(token=>token!==updated.token)
+      return select&&!updated.pending&&!updated.error&&!updated.duplicate&&!updated.keyConflict?[...without,updated.token]:without
+    })
+  }
+  function collectReferences(text?:string) {
+    void run(text===undefined?'读取书目':'查询标识符',async()=>{
+      pauseLookups.current=false
+      const destination=project||noteProject
+      const args:{text?:string;project?:string}={}
+      if (text!==undefined) args.text=text
+      if (destination!==undefined) args.project=destination
+      const rows=await call<Reference[]>('importReferences',args)
+      if (!rows.length) return
+      if (!pauseLookups.current) showReferences(rows)
+      if (rows.some(item=>item.pending)) await refresh()
+      for (const item of rows) {
+        if (pauseLookups.current) break
+        if (!item.pending) continue
+        try { replaceReference(await call<Reference>('lookupReference',{token:item.token})) }
+        catch(e) { replaceReference({...item,error:describe(e),pending:true},false) }
+      }
+      await refresh()
+    })
+  }
+  function closeImport() {
+    pauseLookups.current=true
+    setImportOpen(false);setImportText(undefined)
+    if (webImport) {
+      const tokens=references.map(item=>item.token)
+      setReferences([]);setReferenceSelection([]);setAcceptedKeys([]);setWebImport(false)
+      if (tokens.length) void call('discardReferences',{tokens}).catch(e=>notify(describe(e)))
+    }
+  }
+  function retryReference(item:Reference, raw:string, edited:boolean) {
+    void run('正在重试',async()=>{
+      let updated:Reference
+      if (edited || !item.provider) {
+        updated=await call<Reference>('retryReference',{token:item.token,text:raw})
+        if (updated.pending) updated=await call<Reference>('lookupReference',{token:item.token})
+      } else updated=await call<Reference>('lookupReference',{token:item.token})
+      replaceReference(updated)
+      await refresh()
+    })
+  }
+  function commitReferences() {
+    const items=references.filter(item=>referenceSelection.includes(item.token)&&!item.pending&&!item.error&&(!item.keyConflict||acceptedKeys.includes(item.token)))
+    if (!items.length) return
+    void run('正在收录',async()=>{
+      const args:{items:{token:string;acceptKey:boolean}[];project?:string}={items:items.map(item=>({token:item.token,acceptKey:acceptedKeys.includes(item.token)}))}
+      if (importProject!=='__mixed__') args.project=importProject
+      const result=await call<{added:number;duplicates:number;errors:Reference[]}>('commitReferences',args)
+      if (result.errors.length) {
+        setReferences(result.errors);setReferenceSelection([]);setAcceptedKeys([])
+      } else {setImportOpen(false);setImportText(undefined);setReferences([]);setReferenceSelection([]);setWebImport(false)}
+      await refresh()
+      if (result.added||result.duplicates) go(importProject&&importProject!=='__mixed__'?'project:'+importProject:'all')
+      notify([result.added&&`已收录 ${result.added} 篇`,result.duplicates&&`已关联 ${result.duplicates} 篇已有文献`].filter(Boolean).join(' · ')||'没有新增文献')
+    })
+  }
+  function discardReferences(tokens:string[]) {
+    if (!tokens.length) return
+    void run('正在移除',async()=>{
+      await call('discardReferences',{tokens})
+      const left=references.filter(item=>!tokens.includes(item.token))
+      setReferences(left);setReferenceSelection(rows=>rows.filter(token=>!tokens.includes(token)));setAcceptedKeys(rows=>rows.filter(token=>!tokens.includes(token)))
+      if (!left.length) {setImportOpen(false);setWebImport(false)}
+      await refresh()
+    })
+  }
   useEffect(()=>{
     const enter=()=>setDrag(true), leave=()=>setDrag(false), drop=()=>{leave();ingest('drop')}
+    const browserEnter=(event:DragEvent)=>{if(!isWindows)return;event.preventDefault();setDrag(true)}
+    const browserLeave=(event:DragEvent)=>{if(!isWindows)return;if(!event.relatedTarget)setDrag(false)}
+    const browserDrop=(event:DragEvent)=>{
+      if(!isWindows)return
+      event.preventDefault();setDrag(false)
+      const data=event.dataTransfer
+      if(!data)return
+      void run('正在导入 PDF',async()=>{
+        const files=await droppedPDFs(data)
+        if(!files.length)throw new Error('未找到 PDF 文件')
+        const destination=project||noteProject||undefined
+        let added=0,duplicates=0
+        const importer=await windowsImport()
+        importer.clearFailedPDFs()
+        const failures:Report['errors']=[]
+        for(const file of files){
+          try{const result=await importer.importWindowsFile(file,destination);added+=result.added;duplicates+=result.duplicates;failures.push(...result.errors)}
+          catch(error){failures.push({message:`${file.name}：${describe(error)}`})}
+        }
+        await refresh();go(destination?'project:'+destination:'all')
+        void resumeCurrentLibrary().catch(e=>notify(describe(e)))
+        setErrors(failures)
+        notify([added&&`已导入 ${added} 篇`,duplicates&&`跳过 ${duplicates} 篇重复文献`].filter(Boolean).join(' · ')||'没有新增文献')
+      })
+    }
     function key(e:KeyboardEvent) {
-      if (reader || document.querySelector('dialog[open]')) return
+      if (reader || e.isComposing || document.querySelector('dialog[open], [role=menu]:not([aria-hidden=true])')) return
       if ((e.metaKey||e.ctrlKey) && e.key==='f') {e.preventDefault();input.current?.select()}
       if ((e.metaKey||e.ctrlKey) && e.key==='o') {e.preventDefault();ingest()}
+      if ((e.metaKey||e.ctrlKey) && e.shiftKey && e.code==='KeyC' && (checked.length || picked.length) && section!=='trash') {
+        e.preventDefault(); copyKeys(targets,true)
+      }
       if(e.key==='Escape') {setSelected([]);if (query) setQuery('');else setDetails('')}
     }
     window.addEventListener('paperdrag',enter)
     window.addEventListener('paperleave',leave)
     window.addEventListener('paperdrop',drop)
+    window.addEventListener('dragenter',browserEnter)
+    window.addEventListener('dragover',browserEnter)
+    window.addEventListener('dragleave',browserLeave)
+    window.addEventListener('drop',browserDrop)
     window.addEventListener('keydown',key)
     return ()=>{
       window.removeEventListener('paperdrag',enter)
       window.removeEventListener('paperleave',leave)
       window.removeEventListener('paperdrop',drop)
+      window.removeEventListener('dragenter',browserEnter)
+      window.removeEventListener('dragover',browserEnter)
+      window.removeEventListener('dragleave',browserLeave)
+      window.removeEventListener('drop',browserDrop)
       window.removeEventListener('keydown',key)
     }
   })
   async function save(paper:Paper) {
     try {
       const updated=await call<Paper>('save',{paper})
-      setLib(l=>({...l,papers:l.papers.map(p=>p.id===paper.id ? {...updated,related:p.related,drafts:p.drafts}:p)}))
-      return updated
+      const preserved={...updated,related:paper.related,mergedInto:paper.mergedInto,aliases:paper.aliases,drafts:paper.drafts}
+      setLib(l=>({...l,papers:l.papers.map(p=>p.id===paper.id ? preserved:p)}))
+      return preserved
     } catch (e) {
       await refresh()
       notify(describe(e));throw e
@@ -186,19 +448,52 @@ function App() {
     const keys=papers.map(p=>p.key).join(',')
     copy(cite ? `\\cite{${keys}}` : keys).then(()=>notify(cite ? '已复制引用命令' : '已复制引用键')).catch(e=>notify(describe(e)))
   }
-  function output(papers:Paper[]) {
+  function copyNote(text:string) {
+    copy(text).then(()=>notify('已复制')).catch(e=>notify(describe(e)))
+  }
+  function output(papers:Paper[], format:BibFormat='bibtex') {
     void run('导出书目',async()=>{
-      if(await call<boolean>('export',{ids:papers.map(p=>p.id)})) notify(`已导出 ${papers.length} 篇文献`)
+      if(await call<boolean>('export',{ids:papers.map(p=>p.id),format})) notify(`已导出 ${papers.length} 篇文献`)
     })
   }
   function nav(value:string,label:string,icon:IconName,count?:number) {
+    const bibliographyProblem = value.startsWith('project:') && bibLinks.some(link=>
+      link.project===value.slice(8) && link.status!=='ok')
     return <button key={value} className="nav-row" aria-current={section===value?'page':undefined} onClick={()=>go(value)}>
-      <Icon name={icon}/><span>{label}</span><small>{count||''}</small></button>
+      <Icon name={icon}/><span>{label}</span>{bibliographyProblem && <i className="bib-nav-dot" aria-label="书目需要处理" title="书目需要处理"/>}<small>{count||''}</small></button>
   }
   function toggle(id:string) {
     setSelected(old=>old.includes(id) ? old.filter(v=>v!==id) : [...old,id])
   }
-  function open(p:Paper,hit?:Hit) { setReader({id:p.id,hit}) }
+  function open(p:Paper,hit?:Hit) {
+    if (!p.pages) {setDetails(p.id);return}
+    if (hit?.hash && (hit.hash!==p.hash || hit.page<1 || hit.page>p.pages)) return notify('原文位置待核')
+    if (hit && !hit.box) notify('原文位置待核，已定位到整页')
+    setReader({id:p.id,hit})
+  }
+  function loadMore(el:HTMLDivElement) {
+    if(el.scrollHeight-el.scrollTop-el.clientHeight<500 && limit<count)setLimit(limit+60)
+  }
+
+  function paperActions(p:Paper):MenuEntry[] {
+    if (p.trashed) return [{label:'恢复',icon:<Icon name="restore"/>,onSelect:()=>bulk([p],()=>({trashed:false}))}]
+    return [
+      {label:'书目详情',icon:<Icon name="info"/>,onSelect:()=>setDetails(p.id)},
+      ...(p.pages ? [
+        {label:isWindows?'用系统应用打开':'打开原件',icon:<Icon name="open"/>,onSelect:()=>run('',()=>call('original',{id:p.id}))},
+        {label:isWindows?'在文件资源管理器中显示':'在访达中显示',icon:<Icon name="folder"/>,onSelect:()=>run('',()=>call('reveal',{id:p.id}))}
+      ] as MenuEntry[] : []),
+      'separator',{label:'复制引用键',icon:<Icon name="copy"/>,onSelect:()=>copyKeys([p])},
+      {label:'复制引用命令',onSelect:()=>copyKeys([p],true)},
+      {label:'导出 BibTeX',onSelect:()=>output([p])},
+      {label:'导出 BibLaTeX',onSelect:()=>output([p],'biblatex')},
+      ...(p.pages ? ['markdown','json'].map(op=>({label:op==='markdown'?'导出正文 Markdown':'导出定位 JSON',onSelect:()=>run('导出正文',async()=>{
+        if(await call<boolean>(op,{id:p.id}))notify('已导出已识别的正文')
+      })})) : []),
+      'separator',...(project?[{label:'移出当前项目',onSelect:()=>bulk([p],()=>({projects:p.projects.filter(n=>n!==project)}))}]:[]),
+      {label:'移至回收站',icon:<Icon name="trash"/>,destructive:true,onSelect:()=>bulk([p],()=>({trashed:true}))}
+    ]
+  }
 
   const newProject=()=>run('新建项目',async()=>{
     const name=projectName?.trim()
@@ -209,10 +504,19 @@ function App() {
     } finally { await refresh() }
     setProjectName(undefined); go('project:'+name)
   })
-  const libraryMenu = [
-    {label:'新建文献库',icon:<Icon name="plus"/>,onSelect:()=>switchLibrary('newLibrary')},
-    {label:'打开文献库',icon:<Icon name="folder"/>,onSelect:()=>switchLibrary('openLibrary')},
-    {label:'备份文献库',icon:<Icon name="database"/>,disabled:!!startupError,onSelect:()=>run('正在备份',async()=>{if(await call<boolean>('backup'))notify('备份已保存')})}
+  const libraryMenu:MenuEntry[] = [
+    {label:isWindows?'新建本机文献库':'新建文献库',icon:<Icon name="plus"/>,onSelect:()=>switchLibrary('newLibrary')},
+    {label:isWindows?'打开本机文献库':'打开文献库',icon:<Icon name="folder"/>,onSelect:()=>switchLibrary('openLibrary')},
+    {label:'定位当前文献库',icon:<Icon name="open"/>,disabled:!!startupError,onSelect:()=>run('',()=>call('showLibrary'))},
+    'separator',
+    {label:'备份文献库',icon:<Icon name="database"/>,disabled:!!startupError,onSelect:()=>run('正在备份',async()=>{
+      if(await call<boolean>('backup')) {setHasBackup(true);notify('备份已保存')}
+    })},
+    ...(hasBackup?[{label:'定位最近备份',icon:<Icon name="open"/>,onSelect:()=>run('',()=>call('showBackup'))}] as MenuEntry[]:[]),
+    {label:'从备份恢复副本',icon:<Icon name="restore"/>,onSelect:()=>switchLibrary('restore')},
+    ...(activeGrants?[{label:'结束所有本机授权',icon:<Icon name="close"/>,onSelect:()=>run('',async()=>{
+      await call('revokeAgents');setActiveGrants(0);notify('已结束本机授权')
+    })}] as MenuEntry[]:[])
   ]
   return <>
     {opened && <Suspense fallback={<div className="center"><Spinner/></div>}>
@@ -222,35 +526,67 @@ function App() {
       {side && <Glass className="library-side">
         <div className="logo-row"><img src={logo} alt=""/><strong>RefShelf</strong></div>
         <nav>
-          {sections.map(([value,label])=>nav(value,label,value,lib.papers.filter(p=>belongs(p,value)).length))}
+          {sections.map(([value,label])=>nav(value,label,value,value==='note'?active.reduce((n,p)=>n+p.marks.length,0):withoutMergedSources(lib.papers.filter(p=>belongs(p,value))).length+(value==='review'?(lib.pending?.length||0):0)))}
           <div className="group-label">项目<button className="plain" aria-label="新建项目" title="新建项目" onClick={()=>setProjectName('')}><Icon name="plus" size={17}/></button></div>
-          {lib.projects.map(name=>nav('project:'+name,name,'folder',active.filter(p=>p.projects.includes(name)).length))}
+          {lib.projects.map(name=>nav('project:'+name,name,'folder',withoutMergedSources(active.filter(p=>p.projects.includes(name))).length))}
           {!lib.projects.length && <button className="new-project" onClick={()=>setProjectName('')}><Icon name="folder" size={17}/>新建项目</button>}
           {tags.length>0 && <><div className="group-label">标签</div>
             <div className="tags">{tags.map(t=><button key={t} aria-pressed={section==='tag:'+t} onClick={()=>go('tag:'+t)}>{t}</button>)}</div></>}
         </nav>
         {(loading || progress.failed>0 || progress.error) && <div className="progress">
           <span title={progress.error}>{progress.error?'索引暂停':progress.failed?`${progress.failed} 页失败`:`${progress.paused?'已暂停':'已识别'} ${progress.done}/${progress.total}`}</span>
-          {loading && <button className="plain" title={progress.paused?'继续':'暂停'} aria-label={progress.paused?'继续':'暂停'} onClick={()=>run('',async()=>{await call('pause',{paused:!progress.paused});await refresh()})}><Icon name={progress.paused?'play':'pause'}/></button>}
-          {(progress.error||progress.failed>0) && <button className="plain" aria-label="重试" title="重试" onClick={()=>run('',async()=>{await call('retry');await refresh()})}><Icon name="restore"/></button>}
+          {loading && <button className="plain" title={progress.paused?'继续':'暂停'} aria-label={progress.paused?'继续':'暂停'} onClick={()=>run('',async()=>{const paused=!progress.paused;await call('pause',{paused});await refresh();if(isWindows&&!paused)void resumeCurrentLibrary().catch(e=>notify(describe(e)))})}><Icon name={progress.paused?'play':'pause'}/></button>}
+          {(progress.error||progress.failed>0) && <button className="plain" aria-label="重试" title="重试" onClick={()=>run('',async()=>{await call('retry');await refresh();if(isWindows)void resumeCurrentLibrary().catch(e=>notify(describe(e)))})}><Icon name="restore"/></button>}
         </div>}
         <footer className="switcher"><Icon name="database" size={17}/><span>{lib.name}</span><Menu aria-label="管理文献库" items={libraryMenu}/></footer>
       </Glass>}
       <main className="collection">
         <header className="toolbar">
           <button className="plain" aria-label="切换侧栏" title="切换侧栏" onClick={()=>setSide(!side)}><Icon name="panels" size={21}/></button>
-          <h1>{title}</h1>{!!visible.length && <span className="total">{visible.length}</span>}
-          <div className="search"><SearchField ref={input} value={query} aria-label="搜索文献或正文" placeholder="搜索文献或正文" onValueChange={setQuery} trailing={!query ? <kbd>⌘ F</kbd> : undefined}/></div>
-          <Button icon={<Icon name="plus"/>} title="导入 PDF 或文件夹  ⌘O" aria-label="导入 PDF 或文件夹" variant={lib.papers.length?'filled':'glass'} onClick={()=>ingest()} disabled={!!busy||!!startupError}>{!!lib.papers.length ? '导入' : null}</Button>
+          <h1>{title}</h1>{!!count && <span className="total">{count}</span>}
+          <div className="search"><SearchField ref={input} value={query} aria-label={searchLabel} placeholder={searchLabel} onValueChange={setQuery} trailing={!query ? <kbd>{isWindows?'Ctrl F':'⌘ F'}</kbd> : undefined}/></div>
+          <Button icon={<Icon name="plus"/>} title={`导入 PDF ${isWindows?'Ctrl+O':'⌘O'}`} aria-label="导入 PDF" variant={lib.papers.length?'filled':'glass'} onClick={()=>ingest()} disabled={!!busy||!!startupError}>{!!lib.papers.length ? 'PDF' : null}</Button>
+          <Button icon={<Icon name="word"/>} title="Word 引用" aria-label="Word 引用" onClick={()=>{
+            setWordSeed((notes ? (checked.length ? targets : []) : picked).map(p=>p.id));setWordOpen(true)
+          }} disabled={!!startupError}/>
+          <Menu aria-label={isWindows?'更多导入方式':'收录书目'} icon={<Icon name="add"/>} items={[
+            ...(isWindows?[{label:'导入 PDF 文件夹',icon:<Icon name="folder"/>,onSelect:()=>ingest('folder')},'separator'] as MenuEntry[]:[]),
+            {label:'BibTeX / RIS 文件',icon:<Icon name="doc"/>,onSelect:()=>collectReferences()},
+            {label:'粘贴 DOI / arXiv / PMID',icon:<Icon name="link"/>,onSelect:()=>{setImportText('');setImportOpen(true);setWebImport(false)}}
+          ]}/>
           <Menu aria-label="更多操作" items={[
             {label:'导出 BibTeX',icon:<Icon name="export"/>,disabled:!targets.length||section==='trash',onSelect:()=>output(targets)},
+            {label:'导出 BibLaTeX',icon:<Icon name="export"/>,disabled:!targets.length||section==='trash',onSelect:()=>output(targets,'biblatex')},
             {label:'复制引用键',icon:<Icon name="copy"/>,disabled:!targets.length||section==='trash',onSelect:()=>copyKeys(targets)},
+            ...(!notes && !grid ? [{label:compact?'宽松列表':'紧凑列表',icon:<Icon name="list"/>,onSelect:()=>setCompact(!compact)}] : []),
             'separator',...libraryMenu
           ]}/>
         </header>
         {startupError ? <div className="center"><Icon name="review" size={32}/><h2>{startupError}</h2>
-          <Button variant="filled" onClick={()=>switchLibrary('openLibrary')}>打开文献库</Button></div> :
-        !visible.length ? <div className="center empty">
+          <Button variant="filled" icon={<Icon name="folder"/>} onClick={()=>switchLibrary('openLibrary')}>{isWindows?'打开本机文献库':'打开文献库'}</Button>
+          <Button icon={<Icon name="restore"/>} onClick={()=>switchLibrary('restore')}>从备份恢复副本</Button></div> :
+        notes ? <>
+          <div className="list-tools note-tools">
+            <Checkbox aria-label="选择全部摘录" disabled={!count} checked={!!count && checked.length===count} indeterminate={!!checked.length && checked.length<count}
+              onCheckedChange={on=>setSelected(on?entries.map(entry=>entry.id):[])}/>
+            <Select aria-label="按项目筛选摘录" size="sm" value={noteProject} onValueChange={setNoteProject}
+              items={[{value:'',label:'所有项目'},...lib.projects.map(name=>({value:name,label:name}))]}/>
+            {checked.length>0 && <>
+              <span>已选 {checked.length} 段 · {targets.length} 篇</span>
+              <Button size="sm" icon={<Icon name="copy" size={15}/>} title="复制带出处的摘录" onClick={()=>copyNote(checked.map(quoteText).join('\n\n'))}>复制摘录</Button>
+              <Button size="sm" onClick={()=>copyKeys(targets)}>引用键</Button>
+              <Button size="sm" title={`复制引用命令  ${isWindows?'Ctrl+Shift+C':'⇧⌘C'}`} onClick={()=>copyKeys(targets,true)}>{'\\cite'}</Button>
+              <Button size="sm" icon={<Icon name="export"/>} title="导出所选 BibTeX" aria-label="导出所选 BibTeX" onClick={()=>output(targets)}/>
+              <Button size="sm" title="导出所选 BibLaTeX" aria-label="导出所选 BibLaTeX" onClick={()=>output(targets,'biblatex')}>BibLaTeX</Button>
+              <button className="plain end" aria-label="取消选择" onClick={()=>setSelected([])}><Icon name="close"/></button>
+            </>}
+          </div>
+          {entries.length ? <div ref={list} className="rows notebook" onScroll={e=>loadMore(e.currentTarget)}>
+            {entries.slice(0,limit).map((entry,i)=><Excerpt key={entry.id} entry={entry} heading={entry.paper!==entries[i-1]?.paper}
+              checked={chosen.has(entry.id)} toggle={()=>toggle(entry.id)} open={open} onCopy={copyNote}/>)}
+          </div> : <div className="center empty"><Icon name="note" size={40}/><h2>{term?'没有匹配的摘录':'暂无摘录'}</h2>
+            {term && <Button onClick={()=>setQuery('')}>清除搜索</Button>}</div>}
+        </> : !visible.length ? <div className="center empty">
           {term ? <><Icon name="search" size={42}/><h2>没有匹配的文献</h2><Button onClick={()=>setQuery('')}>清除搜索</Button></> :
           (section==='all' || section==='inbox' || project) ? <>
             <PaperStack/><h2>拖入 PDF 或文件夹</h2>
@@ -268,25 +604,29 @@ function App() {
                   ...(project?[{label:'移出当前项目',onSelect:()=>bulk(picked,p=>({projects:p.projects.filter(n=>n!==project)}))}]:[]),
                   {label:'新建项目',onSelect:()=>setProjectName('')}
                 ]}/>
-                <Button size="sm" icon={<Icon name="export"/>} title="导出所选 .bib" aria-label="导出所选" onClick={()=>output(picked)}/>
+                <Button size="sm" icon={<Icon name="export"/>} title="导出所选 BibTeX" aria-label="导出所选 BibTeX" onClick={()=>output(picked)}/>
+                <Button size="sm" title="导出所选 BibLaTeX" aria-label="导出所选 BibLaTeX" onClick={()=>output(picked,'biblatex')}>BibLaTeX</Button>
               </>}
               <Button size="sm" icon={<Icon name={section==='trash'?'restore':'trash'}/>} title={section==='trash'?'恢复':'移至回收站'} aria-label={section==='trash'?'恢复':'移至回收站'} onClick={()=>bulk(picked,()=>({trashed:section!=='trash'}))}/>
               <button className="plain end" onClick={()=>setSelected([])} aria-label="取消选择"><Icon name="close"/></button>
             </> : <>
               <button className="sort" onClick={e=>e.currentTarget.nextElementSibling?.querySelector('button')?.click()}>{sort}</button>
               <Menu aria-label="排序" align="start" icon={<Icon name="sort"/>} items={['最近添加','发表年份','题名'].map(label=>({label,onSelect:()=>setSort(label)}))}/>
-              <div className="end"><SegmentedControl size="sm" aria-label="显示方式" value={grid?'grid':'list'} onValueChange={v=>setGrid(v==='grid')}
+              <div className="end view-options">
+                {project && <button className="plain" aria-label="项目笔记" title="项目笔记" onClick={()=>go('note',project)}><Icon name="note"/></button>}
+                {project && <BibliographyButton links={bibLinks.filter(link=>link.project===project)} open={()=>{
+                  setBibGeneration(libraryGeneration.current);setBibOpen(true)
+                }}/>}
+                <SegmentedControl size="sm" aria-label="显示方式" value={grid?'grid':'list'} onValueChange={v=>setGrid(v==='grid')}
                 items={[{value:'list',label:<span aria-label="列表"><Icon name="list" size={17}/></span>},{value:'grid',label:<span aria-label="封面"><Icon name="grid" size={17}/></span>}]}/></div>
             </>}
           </div>
           <div className="collection-body">
-            <div className={grid?'cards':'rows'} ref={list} onScroll={e=>{
-              const el=e.currentTarget
-              if(el.scrollHeight-el.scrollTop-el.clientHeight<500 && limit<visible.length)setLimit(limit+60)
-            }}>
-              {visible.slice(0,limit).map(({p,hit})=>
-                <article key={p.id} data-active={picked.includes(p)||details===p.id} className="paper-row" onClick={e=>{
-                  if ((e.target as HTMLElement).closest('button,input,label')) return
+            <div className={grid?'cards':compact?'rows compact':'rows'} ref={list} onScroll={e=>loadMore(e.currentTarget)}>
+              {visible.slice(0,limit).map(({p,hit})=>{
+                const actions=paperActions(p)
+                return <ContextMenu key={p.id} items={actions} aria-label={'操作 '+p.title} role="article" data-active={picked.includes(p)||details===p.id} className="paper-row" onClick={e=>{
+                  if (!e.currentTarget.contains(e.target as Node) || (e.target as Element).closest('button,input,label')) return
                   if(e.metaKey||e.ctrlKey) toggle(p.id);else open(p,hit)
                 }}>
                   <Checkbox aria-label={'选择 '+p.title} checked={selected.includes(p.id)} onCheckedChange={()=>toggle(p.id)}/>
@@ -295,7 +635,6 @@ function App() {
                     <button className="paper-title" title={p.title} onClick={e=>e.metaKey||e.ctrlKey?toggle(p.id):open(p,hit)}>{p.title}</button>
                     <div className="byline">{[p.authors,p.year,p.journal].filter(Boolean).join(' · ')||p.key}</div>
                     {hit ? <div className="excerpt"><b>{hit.ocr?'OCR · ':''}第 {hit.page} 页</b> {hit.text}</div> :
-                    section==='note' && p.marks.length ? <div className="excerpt">{p.marks.at(-1)?.note || p.marks.at(-1)?.text}</div> :
                     p.tags.length>0 && <div className="tag-line">{p.tags.slice(0,4).map(t=><span key={t}>{t}</span>)}</div>}
                   </div>
                   <div className="row-actions">
@@ -304,31 +643,63 @@ function App() {
                     {p.marks.length>0 && <small><Icon name="note" size={14}/>{p.marks.length}</small>}
                     <button className="plain" aria-label={p.favorite?'取消收藏':'收藏'} title={p.favorite?'取消收藏':'收藏'} data-fav={p.favorite} onClick={()=>save({...p,favorite:!p.favorite}).catch(()=>{})}><Icon name="star" solid={p.favorite}/></button>
                     <button className="plain" aria-label="书目详情" title="书目详情" onClick={()=>setDetails(details===p.id?'':p.id)}><Icon name="info"/></button>
-                    <Menu aria-label="文献操作" items={[
-                      {label:'打开原件',icon:<Icon name="open"/>,onSelect:()=>run('',()=>call('original',{id:p.id}))},
-                      {label:'在访达中显示',icon:<Icon name="folder"/>,onSelect:()=>run('',()=>call('reveal',{id:p.id}))},
-                      'separator',{label:'复制引用键',icon:<Icon name="copy"/>,onSelect:()=>copyKeys([p])},
-                      {label:'复制引用命令',onSelect:()=>copyKeys([p],true)},
-                      {label:'导出 BibTeX',onSelect:()=>output([p])},
-                      ...['markdown','json'].map(op=>({label:op==='markdown'?'导出正文 Markdown':'导出定位 JSON',onSelect:()=>run('导出正文',async()=>{
-                        if(await call<boolean>(op,{id:p.id}))notify('已导出已识别的正文')
-                      })})),
-                      'separator',...(project?[{label:'移出当前项目',onSelect:()=>bulk([p],()=>({projects:p.projects.filter(n=>n!==project)}))}]:[]),
-                      {label:'移至回收站',icon:<Icon name="trash"/>,destructive:true,onSelect:()=>bulk([p],()=>({trashed:true}))}
-                    ]}/></>}
+                    <Menu aria-label="文献操作" items={actions}/></>}
                   </div>
-                </article>)}
+                </ContextMenu>})}
             </div>
             {detail?.drafts?.length ? <Conflict key={detail.drafts[0].token} paper={detail} onClose={()=>setDetails('')} resolve={paper=>run('保存核对结果',async()=>{
               try {await call('resolve',{paper,token:detail.drafts![0].token});setDetails('')}
               finally {await refresh()}
-            })}/> : detail && !detail.trashed && <Details key={detail.id} paper={detail} lib={lib} onClose={()=>setDetails('')} onCopy={()=>copyKeys([detail])} onRead={id=>open(lib.papers.find(p=>p.id===id)!)} onSave={async p=>{
+            })}/> : detail && !detail.trashed && <Details key={detail.id} paper={detail} lib={lib} onClose={()=>setDetails('')} onCopy={()=>copyKeys([detail])} onRead={id=>open(lib.papers.find(p=>p.id===id)!)} onAction={(op,url='')=>run(op==='undoReference'?'撤销本次收录':op==='attachReference'?'选择本地 PDF':'下载 PDF',async()=>{
+              if(isWindows&&(op==='attachReference'||op==='downloadReference')){
+                const generation=libraryGeneration.current
+                if(await (await windowsImport()).attachWindowsPDF(detail,op==='downloadReference'?url:undefined)){
+                  if(generation!==libraryGeneration.current)return
+                  await refresh();notify('附件已保存');void resumeCurrentLibrary(generation).catch(e=>notify(describe(e)))
+                }
+                return
+              }
+              if (await call<boolean>(op,{id:detail.id,version:detail.version,url})) {
+                if (op==='undoReference') {setDetails('');notify('已移入回收站')} else notify('附件已保存')
+                await refresh()
+              }
+            })} onSource={url=>run('',()=>call('openSource',{id:detail.id,url}))} onSave={async p=>{
               await save(p); await refresh();setDetails('');notify('书目已保存')
             }}/>}
           </div>
         </>}
       </main>
     </div>
+    <Dialog open={importOpen} title={importText!==undefined?'粘贴标识符':'收录核对'} onOpenChange={open=>{if(!open)closeImport()}} actions={importText!==undefined ? <>
+      <Button onClick={closeImport}>取消</Button>
+      <Button variant="filled" disabled={!importText.trim()||!!busy} onClick={()=>collectReferences(importText)}>开始查询</Button>
+    </> : <>
+      <Button onClick={closeImport}>{webImport?'取消':'稍后'}</Button>
+      {!webImport&&!!referenceSelection.length && <Button disabled={!!busy} onClick={()=>discardReferences(referenceSelection)}>移除所选</Button>}
+      <Button variant="filled" disabled={!references.some(item=>referenceSelection.includes(item.token)&&!item.pending&&!item.error&&(!item.keyConflict||acceptedKeys.includes(item.token)))||!!busy} onClick={commitReferences}>确认收录</Button>
+    </>}>
+      {importText!==undefined ? <textarea className="import-paste" autoFocus rows={7} aria-label="DOI、arXiv ID 或 PMID" placeholder={'每行一条，可混合粘贴\n10.1000/example\narXiv:2401.00001\nPMID: 12345678'} value={importText} onChange={event=>setImportText(event.target.value)}/> :
+      <div className="import-preview">
+        <label className="import-target">目标项目<Select aria-label="目标项目" size="sm" value={importProject} onValueChange={setImportProject}
+          items={[...(mixedReferenceProjects?[{value:'__mixed__',label:'各自原项目'}]:[]),{value:'',label:'收件箱'},...lib.projects.map(name=>({value:name,label:name}))]}/></label>
+        <div className="import-summary">
+          <strong>{references.length} 条</strong>
+          <span>重复 {references.filter(item=>item.duplicate).length}</span>
+          <span>缺项 {references.filter(item=>item.missing?.length).length}</span>
+          <span>失败 {references.filter(item=>item.error).length}</span>
+        </div>
+        <div className="reference-list">
+          {references.map(item=><ReferenceRow key={item.token} item={item} busy={!!busy} selected={referenceSelection.includes(item.token)}
+            acceptKey={acceptedKeys.includes(item.token)} project={importProject==='__mixed__'?(item.project??''):importProject}
+            onSelect={selected=>setReferenceSelection(rows=>selected?[...new Set([...rows,item.token])]:rows.filter(token=>token!==item.token))}
+            onAcceptKey={accepted=>{setAcceptedKeys(rows=>accepted?[...new Set([...rows,item.token])]:rows.filter(token=>token!==item.token));setReferenceSelection(rows=>accepted?[...new Set([...rows,item.token])]:rows.filter(token=>token!==item.token))}}
+            onRetry={(raw,edited)=>retryReference(item,raw,edited)} onRemove={()=>discardReferences([item.token])}/>) }
+        </div>
+      </div>}
+    </Dialog>
+    {wordOpen && <Suspense fallback={null}><WordPanel open papers={lib.papers} initialIDs={wordSeed} onOpenChange={setWordOpen} notify={notify}/></Suspense>}
+    {project && bibOpen && <Bibliography open project={project} ids={projectPapers(lib.papers,project).map(p=>p.id)} links={bibLinks}
+      setLinks={links=>{if(bibGeneration===libraryGeneration.current)setBibLinks(links)}} onOpenChange={setBibOpen} notify={notify}/>}
     <Dialog open={projectName!==undefined} title="新建项目" onOpenChange={b=>{if(!b)setProjectName(undefined)}} actions={<>
       <Button onClick={()=>setProjectName(undefined)}>取消</Button>
       <Button variant="filled" disabled={!projectName?.trim()} onClick={newProject}>创建</Button></>}>
@@ -339,22 +710,51 @@ function App() {
       <Button variant="filled" disabled={!batchTag?.trim()} onClick={()=>{bulk(picked,p=>({tags:[...p.tags,...splitTags(batchTag||'')]}));setBatchTag(undefined)}}>添加</Button></>}>
       <Input autoFocus aria-label="标签" placeholder="标签，逗号分隔" value={batchTag||''} onValueChange={setBatchTag}/>
     </Dialog>
-    <Dialog open={errors.length>0} title={`${errors.length} 项未导入`} onOpenChange={b=>{if(!b)setErrors([])}} actions={<>
-      <Button onClick={()=>setErrors([])}>完成</Button><Button variant="filled" onClick={()=>{setErrors([]);ingest()}}>重新选择</Button></>}>
+    <Dialog open={errors.length>0} title={`${errors.length} 项未导入`} onOpenChange={b=>{if(!b)clearErrors()}} actions={<>
+      <Button onClick={clearErrors}>完成</Button><Button variant="filled" onClick={()=>{clearErrors();ingest()}}>重新选择</Button></>}>
       <div className="failures">{errors.map(({message,token},i)=><p key={token??i}>
         <span>{message}</span>
         {token && <Button size="sm" disabled={!!busy} title="重试" aria-label={'重试 '+message} icon={<Icon name="restore" size={16}/>} onClick={()=>ingest('retryImport',token)}/>}
       </p>)}</div>
     </Dialog>
-    {drag && <div className="drop"><Icon name="add" size={42}/>{project||'导入文献'}</div>}
+    {drag && <div className="drop"><Icon name="add" size={42}/>{isWindows?'拖放 PDF 或文件夹以导入':project||noteProject||'导入文献'}</div>}
     {(busy||notice) && <div role="status" className="toast">{busy&&<Spinner size="sm"/>}{busy||notice}</div>}
   </>
+}
+
+function ReferenceRow({item,busy,selected,acceptKey,project,onSelect,onAcceptKey,onRetry,onRemove}:{
+  item:Reference;busy:boolean;selected:boolean;acceptKey:boolean;project?:string;onSelect:(selected:boolean)=>void;onAcceptKey:(accepted:boolean)=>void;onRetry:(raw:string,edited:boolean)=>void;onRemove:()=>void
+}) {
+  const [raw,setRaw]=useState(item.raw)
+  useEffect(()=>setRaw(item.raw),[item.raw])
+  const disabled=!!item.pending||!!item.error||(!!item.keyConflict&&!acceptKey)
+  return <article className="reference-row" data-error={!!item.error}>
+    <Checkbox aria-label={'选择 '+(item.title||item.raw)} checked={selected} disabled={disabled} onCheckedChange={onSelect}/>
+    <div className="reference-body">
+      <div className="reference-heading"><strong title={item.title}>{item.title||item.identifier||'未识别题录'}</strong>{item.pending&&busy&&<Spinner size="sm"/>}</div>
+      <p>{[item.authors,item.year,item.journal].filter(Boolean).join(' · ')||item.raw}</p>
+      <div className="reference-meta"><span>{item.origin||item.provider||item.format.toUpperCase()}</span><span>→ {project||'收件箱'}</span>
+        {item.url ? <span title={item.url}>{item.url}</span> : <span>{item.doi||item.arxiv||item.pmid}</span>}</div>
+      {item.key&&<p className="reference-key">引用键 · <code>{item.key}</code></p>}
+      {item.duplicate&&<p className="reference-note">重复 · 已有 <code>{item.key}</code>，确认后保留来源与项目</p>}
+      {item.related&&<p className="reference-note">可能相关 · {item.related}</p>}
+      {!!item.missing?.length&&<p className="reference-note">缺少：{item.missing.join('、')}</p>}
+      {!!item.differences?.length&&<p className="reference-note">变化：{item.differences.join('、')}</p>}
+      {item.keyConflict&&<label className="key-approval"><Checkbox checked={acceptKey} onCheckedChange={onAcceptKey}/>
+        采用新键 <code>{item.key}</code>{item.originalKey&&<span>（原键 {item.originalKey}）</span>}</label>}
+      {item.error&&<div className="reference-error"><span>{item.error}</span><textarea rows={2} aria-label="修正原始记录" value={raw} onChange={event=>setRaw(event.target.value)}/>
+        <Button size="sm" icon={<Icon name="restore" size={15}/>} disabled={busy||!raw.trim()} onClick={()=>onRetry(raw,raw!==item.raw)}>重试此条</Button></div>}
+      {item.pending&&!item.error&&!busy&&<Button size="sm" icon={<Icon name="restore" size={15}/>} onClick={()=>onRetry(raw,false)}>查询此条</Button>}
+      {(item.pending||item.error||item.keyConflict)&&!busy&&<button className="reference-remove" onClick={onRemove}>移除此条</button>}
+    </div>
+  </article>
 }
 
 function Cover({paper}:{paper:Paper}) {
   const [src,setSrc] = useState('')
   const ref = useRef<HTMLDivElement>(null)
   useEffect(()=>{
+    if (!paper.pages) return
     const observer = new IntersectionObserver(([entry])=>{
       if (!entry.isIntersecting) return
       observer.disconnect()
@@ -362,12 +762,12 @@ function Cover({paper}:{paper:Paper}) {
     })
     observer.observe(ref.current!)
     return ()=>observer.disconnect()
-  },[paper.id])
-  return <div ref={ref} className="cover">{src?<img alt="" src={'data:image/jpeg;base64,'+src}/>:<Icon name="doc" size={36}/>}</div>
+  },[paper.id,paper.pages])
+  return <div ref={ref} className="cover" data-metadata={!paper.pages}>{src?<img alt="" src={'data:image/jpeg;base64,'+src}/>:<><Icon name="doc" size={36}/>{!paper.pages&&<small>暂无 PDF</small>}</>}</div>
 }
 
-function Details({paper,lib,onClose,onCopy,onSave,onRead}:{
-  paper:Paper;lib:Library;onClose:()=>void;onCopy:()=>void;onSave:(p:Paper)=>Promise<void>;onRead:(id:string)=>void
+function Details({paper,lib,onClose,onCopy,onSave,onRead,onAction,onSource}:{
+  paper:Paper;lib:Library;onClose:()=>void;onCopy:()=>void;onSave:(p:Paper)=>Promise<void>;onRead:(id:string)=>void;onAction:(op:'attachReference'|'downloadReference'|'undoReference',url?:string)=>void;onSource:(url:string)=>void
 }) {
   const [draft,setDraft]=useState(paper)
   const [tags,setTags]=useState(paper.tags.join('，'))
@@ -376,6 +776,18 @@ function Details({paper,lib,onClose,onCopy,onSave,onRead}:{
   return <aside className="details">
     <div><h2>书目详情</h2><button className="plain end" aria-label="关闭详情" onClick={onClose}><Icon name="close"/></button></div>
     <button className="key" title="复制引用键" onClick={onCopy}><span>{paper.key}</span><Icon name="copy" size={15}/></button>
+    {paper.originalKey&&paper.originalKey!==paper.key&&<p className="original-key">原键 · <code>{paper.originalKey}</code></p>}
+    {!paper.pages&&<button className="attachment" type="button" onClick={()=>onAction('attachReference')}><Icon name="add" size={15}/><span>选择本地 PDF</span><Icon name="arrow" size={14}/></button>}
+    {[paper.url,...(paper.otherURLs??[])].map(url=>url&&<button key={url} className="attachment" type="button" title={url} onClick={()=>onSource(url)}><Icon name="link" size={15}/><span>来源 · {url}</span><Icon name="open" size={14}/></button>)}
+    {paper.origin&&!paper.url&&<p className="original-key">{paper.origin}</p>}
+    {!paper.pages&&[paper.pdfURL,...(paper.otherPDFURLs??[])].map(url=>url&&<button key={url} className="attachment download" type="button" title={url} onClick={()=>onAction('downloadReference',url)}><Icon name="add" size={15}/><span>从 {safeHost(url)} 下载 PDF</span><Icon name="arrow" size={14}/></button>)}
+    {paper.canUndoImport&&<button className="attachment undo" type="button" title="移入回收站" onClick={()=>onAction('undoReference')}><Icon name="restore" size={15}/><span>撤销本次收录</span></button>}
+    {paper.aliases?.map(id=>{
+      const alias=lib.papers.find(p=>p.id===id && !p.trashed)
+      return alias && <button key={id} className="related attachment" type="button" title={alias.title} onClick={()=>onRead(id)}>
+        <Icon name="doc" size={15}/><span>附件 · {alias.key}</span><Icon name="arrow" size={14}/>
+      </button>
+    })}
     <form onSubmit={e=>{
       e.preventDefault();setSaving(true)
       onSave({...paper,title:draft.title,authors:draft.authors,journal:draft.journal,year:draft.year,doi:draft.doi,projects:draft.projects,tags:splitTags(tags),needsReview:false})

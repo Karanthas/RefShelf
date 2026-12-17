@@ -8,14 +8,19 @@ private let chinese = Locale.Language(identifier: "zh-Hans")
 final class Translator {
     private var active: Task<Void, Never>?
     private var panel: NSPanel?
+    private var cancelPreparation: (() -> Void)?
+    private var session: TranslationSession?
     private let cache = NSCache<NSString, NSString>()
 
-    func cancel() { active?.cancel() }
+    func cancel() {
+        active?.cancel()
+        session?.cancel()
+        cancelPreparation?()
+    }
 
     func translate(_ text: String, in window: NSWindow, reply: @escaping (Any?, String?) -> Void) {
-        guard !text.isEmpty else { return reply(nil, "请先选择英文") }
-        guard panel == nil else { return reply(nil, "正在准备语言包") }
-        active?.cancel()
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return reply(nil, "请先选择英文") }
+        cancel()
         cache.countLimit = 32
         if let recent = cache.object(forKey: text as NSString) { return reply(recent as String, nil) }
         active = Task {
@@ -26,13 +31,15 @@ final class Translator {
                 if status == .supported { try await install(in: window) }
                 try Task.checkCancellation()
                 let session = TranslationSession(installedSource: english, target: chinese)
+                self.session = session
+                defer { if self.session === session { self.session = nil } }
                 var result = [String]()
                 var part = ""
                 var parts = [String]()
                 text.enumerateSubstrings(in: text.startIndex..., options: .bySentences) { sentence, _, _, _ in
                     guard let sentence else { return }
                     if part.count + sentence.count > 900 && !part.isEmpty { parts.append(part); part = "" }
-                    part += sentence + " "
+                    part += sentence
                 }
                 if !part.isEmpty { parts.append(part) }
                 for chunk in parts.isEmpty ? [text] : parts {
@@ -40,10 +47,14 @@ final class Translator {
                     result.append(try await session.translate(chunk).targetText)
                 }
                 try Task.checkCancellation()
-                let translated = result.joined()
+                let translated = result.joined(separator: "\n")
                 cache.setObject(translated as NSString, forKey: text as NSString)
                 reply(translated, nil)
-            } catch { reply(nil, "离线划译未完成，请检查英中语言包后重试") }
+            } catch is CancellationError {
+                reply(nil, "离线划译已取消")
+            } catch {
+                reply(nil, "离线划译未完成，请检查英中语言包后重试")
+            }
         }
     }
 
@@ -56,10 +67,12 @@ final class Translator {
             @MainActor func finish(_ result: Result<Void, Error>) {
                 guard self.panel === sheet else { return }
                 self.panel = nil
+                self.cancelPreparation = nil
                 window.endSheet(sheet)
                 sheet.contentView = nil
                 continuation.resume(with: result)
             }
+            cancelPreparation = { finish(.failure(CancellationError())) }
             sheet.contentView = NSHostingView(rootView:
                 VStack(spacing: 18) {
                     ProgressView("准备离线语言包")

@@ -1,12 +1,17 @@
 {
   "name": "refshelf",
   "private": true,
-  "version": "0.1.0",
+  "version": "1.0.0",
   "type": "module",
   "scripts": {
     "build": "tsc --noEmit && vite build && bash scripts/build.sh",
+    "release": "npm run build && bash scripts/release.sh",
     "dev": "vite --host 127.0.0.1",
-    "check": "bash scripts/check.sh"
+    "check": "bash scripts/check.sh",
+    "check:bib": "bash scripts/check.sh bib && node scripts/windows-project-bib-check.mjs",
+    "check:word": "node scripts/word-styles-check.mjs && node scripts/word-check.mjs",
+    "check:windows": "node scripts/windows-check.mjs && node scripts/windows-lookup-check.mjs && node scripts/windows-references-check.mjs && node scripts/windows-agent-check.mjs && node scripts/windows-transport-check.mjs",
+    "release:windows": "tsc --noEmit && vite build && bash scripts/windows-release.sh"
   },
   "dependencies": {
     "glisse": "1.0.2",

@@ -1,7 +1,9 @@
 import AppKit
 import PDFKit
 
+#if !IMPORT_CHECK
 @main
+#endif
 struct Check {
     static func sample(at url: URL) throws {
         let area = CGRect(x: 0, y: 0, width: 612, height: 792)
@@ -68,10 +70,70 @@ struct Check {
               (draft["paper"] as? JSON)?["title"] as? String == "Evidence sample"
         else { throw Problem("冲突草稿没有保留") }
         try reopened.resolveDraft(current, token: token)
+        var paper = try reopened.load(id)
+        let title = #"双语 NASA & C_1 {test} 50% #2 $5 ~ ^ \ }"#
+        paper["title"] = title
+        paper["authors"] = "王 明； Lee, Ada; Research and Development Team"
+        paper["journal"] = "科学 & Methods"
+        paper["doi"] = "https://doi.org/10.1234/test_a"
+        paper["url"] = "https://example.org/a_b?x=1&y=2"
+        paper["pmid"] = "123456"
+        _ = try reopened.save(paper, actor: "desktop:import")
+        for format in ["bibtex", "biblatex"] {
+            let output = try reopened.bib([id, id], format: format)
+            let entries = parseReferences(output, format: "bib")
+            let modern = format == "biblatex"
+            guard entries.count == 1, let entry = entries.first, entry["error"] == nil,
+                  entry["key"] as? String == key, entry["title"] as? String == title,
+                  entry["authors"] as? String == "王 明; Lee, Ada; Research and Development Team",
+                  entry["journal"] as? String == "科学 & Methods", entry["pmid"] as? String == "123456",
+                  entry["doi"] as? String == "10.1234/test_a", entry["url"] as? String == paper["url"] as? String,
+                  output.contains(modern ? "journaltitle = " : "journal = "),
+                  output.contains(modern ? "date = {2026}" : "year = {2026}")
+            else { throw Problem("书目往返失败 \(format) \(output) \(entries)") }
+            try Data(output.utf8).write(to: temp.appendingPathComponent(format + ".bib"), options: .withoutOverwriting)
+        }
+        print("通过 · 双语 BibTeX / BibLaTeX，作者、特殊字符、标识符及引用键往返一致")
         let backup = temp.appendingPathComponent("Backup")
         try reopened.backup(to: backup)
-        let savedPDF = try Library(root: backup).file(id)
-        guard try Data(contentsOf: savedPDF) == original else { throw Problem("备份缺少原件") }
-        print("通过 · 收录去重 → 修订及冲突草稿 → 重开查找原件 → BibTeX \(key) → 独立备份")
+        let backupDatabase = try Data(contentsOf: backup.appendingPathComponent("library.sqlite"))
+        let backupPDF = try Data(contentsOf: backup.appendingPathComponent("files/\(id).pdf"))
+        try Data("Finder metadata".utf8).write(to: backup.appendingPathComponent("files/.DS_Store"))
+        let restoredRoot = temp.appendingPathComponent("Restored")
+        try Library.restore(from: backup, to: restoredRoot)
+        let restored = try Library(root: restoredRoot)
+        guard let restoredPapers = try restored.snapshot()["papers"] as? [JSON], restoredPapers.count == 1,
+              restoredPapers.first?["key"] as? String == key,
+              restoredPapers.first?["title"] as? String == title,
+              try Data(contentsOf: restored.file(id)) == original,
+              !FileManager.default.fileExists(atPath: restoredRoot.appendingPathComponent("files/.DS_Store").path),
+              try Data(contentsOf: backup.appendingPathComponent("library.sqlite")) == backupDatabase,
+              try Data(contentsOf: backup.appendingPathComponent("files/\(id).pdf")) == backupPDF
+        else { throw Problem("恢复副本缺少题录或原件") }
+
+        let backupAlias = temp.appendingPathComponent("Backup alias")
+        try FileManager.default.createSymbolicLink(at: backupAlias, withDestinationURL: backup)
+        do {
+            try Library.restore(from: backup, to: backupAlias.appendingPathComponent("Inside"))
+            throw Problem("仍可恢复到备份内部")
+        } catch let problem as Problem where problem.message.contains("不能位于备份内") {}
+
+        let damaged = temp.appendingPathComponent("Damaged backup")
+        try FileManager.default.copyItem(at: backup, to: damaged)
+        let damagedPDF = damaged.appendingPathComponent("files/\(id).pdf")
+        var changed = try Data(contentsOf: damagedPDF)
+        changed[changed.startIndex] ^= 0xff
+        try changed.write(to: damagedPDF)
+        let rejected = temp.appendingPathComponent("Rejected restore")
+        do {
+            try Library.restore(from: damaged, to: rejected)
+            throw Problem("损坏附件仍可恢复")
+        } catch let problem as Problem where problem.message.contains("校验失败") {}
+        guard !FileManager.default.fileExists(atPath: rejected.path),
+              try Data(contentsOf: reopened.file(id)) == original,
+              try Data(contentsOf: backup.appendingPathComponent("library.sqlite")) == backupDatabase,
+              try Data(contentsOf: backup.appendingPathComponent("files/\(id).pdf")) == backupPDF
+        else { throw Problem("恢复失败改变了工作库或备份") }
+        print("通过 · 收录去重 → 修订及冲突草稿 → 重开查找原件 → BibTeX \(key) → 独立备份与恢复")
     }
 }

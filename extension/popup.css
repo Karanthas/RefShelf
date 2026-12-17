@@ -1,0 +1,19 @@
+:root { color-scheme: light; font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #15223a; }
+* { box-sizing: border-box; }
+body { width: 360px; margin: 0; background: #f4f7fc; }
+header { display: flex; align-items: center; gap: 10px; padding: 15px 17px 12px; border-bottom: 1px solid #dfe6f2; background: rgba(255,255,255,.72); }
+header div { display: grid; }
+header strong { font-size: 15px; letter-spacing: .01em; }
+header span { color: #526480; font-size: 11px; }
+main { padding: 14px 16px 16px; }
+#status { margin: 0 0 10px; color: #526480; }
+#results { display: grid; gap: 8px; max-height: 330px; overflow-y: auto; }
+.paper { display: grid; grid-template-columns: 18px 1fr; gap: 8px; padding: 10px; border: 1px solid #dbe2f0; border-radius: 10px; background: #fff; cursor: pointer; }
+.paper:has(input:checked) { border-color: #347aff; box-shadow: 0 0 0 1px #347aff inset; }
+.paper input { margin: 3px 0 0; accent-color: #2672ef; }
+.paper strong, .paper small { display: block; overflow-wrap: anywhere; }
+.paper strong { font-weight: 600; line-height: 1.35; }
+.paper small { margin-top: 4px; color: #526480; }
+.primary { display: block; margin-top: 12px; padding: 10px 12px; border-radius: 24px; color: #fff; background: #2672ef; text-align: center; text-decoration: none; font-weight: 600; }
+.primary:hover { background: #185ecc; }
+[hidden] { display: none; }

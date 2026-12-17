@@ -3,15 +3,23 @@ import Foundation
 import PDFKit
 import Vision
 
-private let indexVersion = 2
+let indexVersion = 3
 
-private struct IndexBlock {
-    var text: String
+private struct WordBox {
+    let text: String
     let box: [Double]
-    let confidence: Double
 }
 
-private func prepareIndex(_ lib: Library) throws {
+private struct IndexBlock {
+    let text: String
+    var correction: String?
+    let box: [Double]
+    let confidence: Double
+    let words: [WordBox]
+    let ocr: Bool
+}
+
+func prepareIndex(_ lib: Library) throws {
     try lib.run("""
         CREATE TABLE IF NOT EXISTS index_pages(
             id TEXT NOT NULL, page INTEGER NOT NULL, hash TEXT NOT NULL,
@@ -27,7 +35,7 @@ private func prepareIndex(_ lib: Library) throws {
             text TEXT NOT NULL, search TEXT NOT NULL,
             raw_text TEXT NOT NULL,
             x REAL NOT NULL, y REAL NOT NULL, w REAL NOT NULL, h REAL NOT NULL,
-            confidence REAL NOT NULL,
+            confidence REAL NOT NULL, words TEXT NOT NULL DEFAULT '[]', ocr INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY(id, page, ordinal),
             FOREIGN KEY(id, page) REFERENCES index_pages(id, page) ON DELETE CASCADE
         )
@@ -36,6 +44,12 @@ private func prepareIndex(_ lib: Library) throws {
     if !columns.contains("raw_text") {
         try lib.run("ALTER TABLE index_blocks ADD COLUMN raw_text TEXT NOT NULL DEFAULT ''")
         try lib.run("UPDATE index_blocks SET raw_text=text WHERE raw_text='' ")
+    }
+    if !columns.contains("words") {
+        try lib.run("ALTER TABLE index_blocks ADD COLUMN words TEXT NOT NULL DEFAULT '[]'")
+    }
+    if !columns.contains("ocr") {
+        try lib.run("ALTER TABLE index_blocks ADD COLUMN ocr INTEGER NOT NULL DEFAULT 0")
     }
     try lib.run("""
         CREATE VIRTUAL TABLE IF NOT EXISTS index_fts
@@ -84,6 +98,31 @@ private func normalized(_ rect: CGRect, on page: PDFPage) -> [Double]? {
     return [x, y, maxX - x, maxY - y]
 }
 
+private func readingOrder(_ blocks: [IndexBlock]) -> [IndexBlock] {
+    func topDown(_ values: [IndexBlock]) -> [IndexBlock] {
+        values.sorted { left, right in
+            left.box[1] == right.box[1] ? left.box[0] < right.box[0] : left.box[1] < right.box[1]
+        }
+    }
+    func columns(_ values: [IndexBlock]) -> [IndexBlock] {
+        let left = values.filter { $0.box[0] + $0.box[2] / 2 <= 0.5 }
+        let right = values.filter { $0.box[0] + $0.box[2] / 2 > 0.5 }
+        return left.count >= 2 && right.count >= 2 ? topDown(left) + topDown(right) : topDown(values)
+    }
+    func spansPage(_ block: IndexBlock) -> Bool {
+        block.box[2] > 0.62 || (block.box[0] < 0.42 && block.box[0] + block.box[2] > 0.58)
+    }
+    let spanning = topDown(blocks.filter(spansPage))
+    var remaining = blocks.filter { !spansPage($0) }, result: [IndexBlock] = []
+    for separator in spanning {
+        let before = remaining.filter { $0.box[1] < separator.box[1] }
+        result += columns(before)
+        result.append(separator)
+        remaining.removeAll { $0.box[1] < separator.box[1] }
+    }
+    return result + columns(remaining)
+}
+
 private func pdfBlocks(_ page: PDFPage) -> [IndexBlock] {
     guard let selection = page.selection(for: NSRange(location: 0, length: page.string?.utf16.count ?? 0)) else {
         return []
@@ -92,15 +131,15 @@ private func pdfBlocks(_ page: PDFPage) -> [IndexBlock] {
     for line in selection.selectionsByLine() {
         let text = clean(line.string ?? "")
         guard !text.isEmpty, let box = normalized(line.bounds(for: page), on: page) else { continue }
-        blocks.append(IndexBlock(text: text, box: box, confidence: 1))
+        blocks.append(IndexBlock(text: text, box: box, confidence: 1, words: [], ocr: false))
     }
     if blocks.isEmpty {
         let text = clean(page.string ?? "")
         if !text.isEmpty, let box = normalized(selection.bounds(for: page), on: page) {
-            blocks.append(IndexBlock(text: text, box: box, confidence: 1))
+            blocks.append(IndexBlock(text: text, box: box, confidence: 1, words: [], ocr: false))
         }
     }
-    return blocks
+    return readingOrder(blocks)
 }
 
 private func pageImage(_ page: PDFPage) -> CGImage? {
@@ -110,7 +149,13 @@ private func pageImage(_ page: PDFPage) -> CGImage? {
     // remaining sufficient for ordinary printed pages.
     let maximum = 1400.0
     let scale = min(3, maximum / max(bounds.width, bounds.height))
-    let image = page.thumbnail(of: NSSize(width: max(1, bounds.width * scale), height: max(1, bounds.height * scale)), for: .cropBox)
+    let thumbnail = page.thumbnail(of: NSSize(width: max(1, bounds.width * scale), height: max(1, bounds.height * scale)), for: .cropBox)
+    let image = NSImage(size: thumbnail.size, flipped: false) { area in
+        NSColor.white.setFill()
+        area.fill()
+        thumbnail.draw(in: area)
+        return true
+    }
     var proposed = CGRect(origin: .zero, size: image.size)
     return image.cgImage(forProposedRect: &proposed, context: nil, hints: nil)
 }
@@ -127,29 +172,72 @@ private func ocrBlocks(_ page: PDFPage, region: CGRect? = nil) throws -> [IndexB
     if let region { request.regionOfInterest = region }
     try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
     guard let observations = request.results else { return [] }
-    return observations.compactMap { observation in
+    func topLeft(_ observed: CGRect) -> [Double]? {
+        let rect: CGRect
+        if let region {
+            rect = CGRect(x: region.minX + observed.minX * region.width,
+                          y: region.minY + observed.minY * region.height,
+                          width: observed.width * region.width,
+                          height: observed.height * region.height)
+        } else {
+            rect = observed
+        }
+        let x = clipped(rect.minX), y = clipped(1 - rect.maxY)
+        let maxX = clipped(rect.maxX), maxY = clipped(1 - rect.minY)
+        guard maxX > x, maxY > y else { return nil }
+        return [x, y, maxX - x, maxY - y]
+    }
+    let expression = try NSRegularExpression(pattern: #"\S+"#)
+    let blocks: [IndexBlock] = observations.compactMap { observation -> IndexBlock? in
         guard let candidate = observation.topCandidates(1).first else { return nil }
         let text = clean(candidate.string)
-        guard !text.isEmpty else { return nil }
-        let observed = observation.boundingBox
-        // Vision reports observations relative to regionOfInterest. Expand them back to
-        // full-page normalized coordinates before converting to a top-left origin.
-        let visionRect: CGRect
-        if let region {
-            visionRect = CGRect(x: region.minX + observed.minX * region.width,
-                                y: region.minY + observed.minY * region.height,
-                                width: observed.width * region.width,
-                                height: observed.height * region.height)
-        } else {
-            visionRect = observed
+        guard !text.isEmpty, let lineBox = topLeft(observation.boundingBox) else { return nil }
+        let range = NSRange(candidate.string.startIndex..., in: candidate.string)
+        let words = expression.matches(in: candidate.string, range: range).compactMap { match -> WordBox? in
+            guard let wordRange = Range(match.range, in: candidate.string),
+                  let observed = try? candidate.boundingBox(for: wordRange),
+                  let box = topLeft(observed.boundingBox) else { return nil }
+            return WordBox(text: String(candidate.string[wordRange]), box: box)
         }
-        let x = clipped(visionRect.minX), y = clipped(1 - visionRect.maxY)
-        let maxX = clipped(visionRect.maxX), maxY = clipped(1 - visionRect.minY)
-        guard maxX > x, maxY > y else { return nil }
-        return IndexBlock(text: text, box: [x, y, maxX - x, maxY - y], confidence: Double(candidate.confidence))
-    }.sorted { left, right in
-        abs(left.box[1] - right.box[1]) > 0.01 ? left.box[1] < right.box[1] : left.box[0] < right.box[0]
+        return IndexBlock(text: text, box: lineBox, confidence: Double(candidate.confidence), words: words, ocr: true)
     }
+    return readingOrder(blocks)
+}
+
+private func encodedWords(_ words: [WordBox]) throws -> String {
+    let value = words.map { ["text": $0.text, "box": $0.box] as JSON }
+    let data = try JSONSerialization.data(withJSONObject: value)
+    guard let result = String(data: data, encoding: .utf8) else { throw Problem("无法保存文字位置") }
+    return result
+}
+
+private func decodedWords(_ value: Any?) -> [WordBox] {
+    guard let raw = value as? String, let data = raw.data(using: .utf8),
+          let values = try? JSONSerialization.jsonObject(with: data) as? [JSON] else { return [] }
+    return values.compactMap { value in
+        guard let text = value["text"] as? String, let box = value["box"] as? [Double], box.count == 4 else { return nil }
+        return WordBox(text: text, box: box)
+    }
+}
+
+private func focusedBox(_ needle: String, words: [WordBox], fallback: [Double]) -> [Double] {
+    let searches = words.map { searchable($0.text) }
+    let body = searches.joined(separator: " ")
+    guard let match = body.range(of: needle) else { return fallback }
+    let start = body.distance(from: body.startIndex, to: match.lowerBound)
+    let end = body.distance(from: body.startIndex, to: match.upperBound)
+    var cursor = 0, selected: [WordBox] = []
+    for (index, word) in words.enumerated() {
+        let next = cursor + searches[index].count
+        if next > start && cursor < end { selected.append(word) }
+        cursor = next + 1
+    }
+    guard let first = selected.first else { return fallback }
+    let minX = selected.reduce(first.box[0]) { min($0, $1.box[0]) }
+    let minY = selected.reduce(first.box[1]) { min($0, $1.box[1]) }
+    let maxX = selected.reduce(first.box[0] + first.box[2]) { max($0, $1.box[0] + $1.box[2]) }
+    let maxY = selected.reduce(first.box[1] + first.box[3]) { max($0, $1.box[1] + $1.box[3]) }
+    return [minX, minY, maxX - minX, maxY - minY]
 }
 
 func regionOCR(_ lib: Library, id: String, page: Int, box: [Double]) throws -> JSON {
@@ -171,18 +259,38 @@ func regionOCR(_ lib: Library, id: String, page: Int, box: [Double]) throws -> J
         guard !rect.isNull, rect.width > 0, rect.height > 0 else { return nil }
         return ["text": block.text,
                 "box": [clipped(rect.minX), clipped(rect.minY), clipped(rect.width), clipped(rect.height)],
-                "confidence": block.confidence]
+                "confidence": block.confidence, "ocr": true]
     }
     return ["ocr": true, "blocks": blocks]
 }
 
-private func shouldOCR(_ blocks: [IndexBlock]) -> Bool {
+private func hasImageXObject(_ page: PDFPage) -> Bool {
+    guard let dictionary = page.pageRef?.dictionary else { return false }
+    var resources: CGPDFDictionaryRef?, objects: CGPDFDictionaryRef?
+    guard CGPDFDictionaryGetDictionary(dictionary, "Resources", &resources), let resources,
+          CGPDFDictionaryGetDictionary(resources, "XObject", &objects), let objects else { return false }
+    var found = false
+    withUnsafeMutablePointer(to: &found) { pointer in
+        CGPDFDictionaryApplyFunction(objects, { _, object, info in
+            guard let info else { return }
+            var stream: CGPDFStreamRef?, subtype: UnsafePointer<CChar>?
+            guard CGPDFObjectGetValue(object, .stream, &stream), let stream,
+                  let dictionary = CGPDFStreamGetDictionary(stream),
+                  CGPDFDictionaryGetName(dictionary, "Subtype", &subtype), let subtype else { return }
+            if String(cString: subtype) == "Image" { info.assumingMemoryBound(to: Bool.self).pointee = true }
+        }, pointer)
+    }
+    return found
+}
+
+private func shouldOCR(_ page: PDFPage, _ blocks: [IndexBlock]) -> Bool {
     guard !blocks.isEmpty else { return true }
     let text = blocks.map(\.text).joined(separator: " ")
     let useful = text.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.count
     let visible = text.unicodeScalars.filter { !CharacterSet.whitespacesAndNewlines.contains($0) }.count
     let confinedToMargin = blocks.allSatisfy { $0.box[1] + $0.box[3] < 0.30 || $0.box[1] > 0.70 }
-    return confinedToMargin || text.contains("�") || (visible > 20 && useful * 3 < visible)
+    return confinedToMargin || (useful < 1_200 && hasImageXObject(page)) ||
+        text.contains("�") || (visible > 20 && useful * 3 < visible)
 }
 
 private func overlaps(_ left: [Double], _ right: [Double]) -> Bool {
@@ -204,14 +312,40 @@ private func merge(native: [IndexBlock], ocr: [IndexBlock]) -> [IndexBlock] {
         }
         if !duplicate { result.append(candidate) }
     }
-    return result.sorted { left, right in
-        abs(left.box[1] - right.box[1]) > 0.01 ? left.box[1] < right.box[1] : left.box[0] < right.box[0]
+    return readingOrder(result)
+}
+
+private struct SavedCorrection {
+    let text: String
+    let raw: String
+    let box: [Double]
+}
+
+private func carryCorrections(_ saved: [SavedCorrection], into source: [IndexBlock]) -> [IndexBlock] {
+    guard !saved.isEmpty else { return source }
+    var blocks = source
+    for correction in saved {
+        // A repeated line in another column must never receive this edit.
+        let nearby = blocks.indices.filter { blocks[$0].correction == nil && overlaps(blocks[$0].box, correction.box) }
+        let raw = searchable(correction.raw)
+        if let index = nearby.first(where: { searchable(blocks[$0].text) == raw }) {
+            blocks[index].correction = correction.text
+        } else {
+            let kept = IndexBlock(text: correction.raw, correction: correction.text,
+                                  box: correction.box, confidence: 0.5, words: [], ocr: true)
+            if nearby.count == 1, let index = nearby.first, blocks[index].ocr {
+                blocks[index] = kept
+            } else {
+                blocks.append(kept)
+            }
+        }
     }
+    return readingOrder(blocks)
 }
 
 private func hasPendingPage(_ lib: Library) throws -> Bool {
     let rows = try lib.run("""
-        SELECT 1 FROM papers p WHERE p.trashed=0 AND
+        SELECT 1 FROM papers p WHERE p.trashed=0 AND p.pages>0 AND
           (SELECT COUNT(*) FROM index_pages i WHERE i.id=p.id AND i.hash=p.hash
              AND i.version=? AND i.status IN ('done','error')) < p.pages
         LIMIT 1
@@ -238,7 +372,7 @@ func indexNext(_ lib: Library, preferredID: String?, preferredPage: Int?, onlyID
     let rows = try lib.run("""
         WITH RECURSIVE candidate(id,hash,pages) AS (
             SELECT p.id,p.hash,p.pages FROM papers p
-            WHERE p.trashed=0 AND (SELECT COUNT(*) FROM index_pages i
+            WHERE p.trashed=0 AND p.pages>0 AND (SELECT COUNT(*) FROM index_pages i
               WHERE i.id=p.id AND i.hash=p.hash AND i.version=? AND i.status IN ('done','error')) < p.pages
             \(onlyID == nil ? "" : "AND p.id = ?")
             ORDER BY \(paperPreference) p.created,p.id LIMIT 1
@@ -257,17 +391,29 @@ func indexNext(_ lib: Library, preferredID: String?, preferredPage: Int?, onlyID
         guard let document = PDFDocument(url: try lib.file(id)),
               let page = document.page(at: pageNumber - 1) else { throw Problem("无法读取这一页") }
         let native = pdfBlocks(page)
-        let attemptedOCR = shouldOCR(native)
-        let blocks = attemptedOCR ? merge(native: native, ocr: try ocrBlocks(page)) : native
-        let usedOCR = attemptedOCR && blocks.count > native.count
-        let corrections = try lib.run("SELECT ordinal,text FROM index_corrections WHERE id=? AND page=?", [id, pageNumber])
-        var fixed: [Int: String] = [:]
-        for correction in corrections {
-            if let ordinal = correction["ordinal"] as? Int, let text = correction["text"] as? String { fixed[ordinal] = text }
-        }
+        let attemptedOCR = shouldOCR(page, native)
+        let recognized: [IndexBlock]
+        do { recognized = attemptedOCR ? try ocrBlocks(page) : [] }
+        catch { if native.isEmpty { throw error }; recognized = [] }
+        let extracted = recognized.isEmpty ? native : merge(native: native, ocr: recognized)
+        // Lock only the short database replacement, after PDF/Vision work. This makes
+        // correction ordinals and their replacement one atomic snapshot across processes.
         try lib.run("BEGIN IMMEDIATE")
         do {
+            let saved = try lib.run("""
+            SELECT c.text,b.raw_text,b.x,b.y,b.w,b.h FROM index_corrections c
+            JOIN index_blocks b ON b.id=c.id AND b.page=c.page AND b.ordinal=c.ordinal
+            WHERE c.id=? AND c.page=?
+            """, [id, pageNumber]).compactMap { row -> SavedCorrection? in
+                guard let text = row["text"] as? String, let raw = row["raw_text"] as? String,
+                      let x = row["x"] as? Double, let y = row["y"] as? Double,
+                      let w = row["w"] as? Double, let h = row["h"] as? Double else { return nil }
+                return SavedCorrection(text: text, raw: raw, box: [x,y,w,h])
+            }
+            let blocks = carryCorrections(saved, into: extracted)
+            let usedOCR = blocks.contains(where: \.ocr)
             try lib.run("DELETE FROM index_blocks WHERE id=? AND page=?", [id, pageNumber])
+            try lib.run("DELETE FROM index_corrections WHERE id=? AND page=?", [id, pageNumber])
             try lib.run("""
                 INSERT INTO index_pages(id,page,hash,version,status,ocr,error,updated)
                 VALUES(?,?,?,?,'done',?,NULL,?)
@@ -275,12 +421,17 @@ func indexNext(_ lib: Library, preferredID: String?, preferredPage: Int?, onlyID
                   status='done',ocr=excluded.ocr,error=NULL,updated=excluded.updated
                 """, [id, pageNumber, hash, indexVersion, usedOCR ? 1 : 0, Date().timeIntervalSince1970])
             for (ordinal, block) in blocks.enumerated() {
-                let text = fixed[ordinal] ?? block.text
-                try lib.run("INSERT INTO index_blocks(id,page,ordinal,text,search,raw_text,x,y,w,h,confidence) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                let text = block.correction ?? block.text
+                try lib.run("INSERT INTO index_blocks(id,page,ordinal,text,search,raw_text,x,y,w,h,confidence,words,ocr) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     [id, pageNumber, ordinal, text, searchable(text), block.text,
-                     block.box[0], block.box[1], block.box[2], block.box[3], block.confidence])
+                     block.box[0], block.box[1], block.box[2], block.box[3], block.confidence,
+                     try encodedWords(block.correction == nil ? block.words : []), block.ocr ? 1 : 0])
+                if let correction = block.correction {
+                    try lib.run("INSERT INTO index_corrections(id,page,ordinal,text,updated) VALUES(?,?,?,?,?)",
+                                [id,pageNumber,ordinal,correction,Date().timeIntervalSince1970])
+                }
             }
-            let body = blocks.enumerated().map { searchable(fixed[$0.offset] ?? $0.element.text) }.joined(separator: " ")
+            let body = blocks.map { searchable($0.correction ?? $0.text) }.joined(separator: " ")
             try lib.run("DELETE FROM index_fts WHERE id=? AND page=?", [id, pageNumber])
             try lib.run("INSERT INTO index_fts(id,page,body) VALUES(?,?,?)", [id, pageNumber, body])
             try lib.run("COMMIT")
@@ -316,7 +467,7 @@ func searchIndex(_ lib: Library, query: String, id scopedID: String? = nil) thro
         args.append(scopedID)
     }
     let pages = try lib.run("""
-        SELECT f.id,CAST(f.page AS INTEGER) AS page,i.ocr,p.hash
+        SELECT f.id,CAST(f.page AS INTEGER) AS page,p.hash
         FROM index_fts f
         JOIN index_pages i ON i.id=f.id AND i.page=CAST(f.page AS INTEGER) AND i.status='done'
         JOIN papers p ON p.id=f.id AND p.hash=i.hash AND p.trashed=0
@@ -325,30 +476,43 @@ func searchIndex(_ lib: Library, query: String, id scopedID: String? = nil) thro
         """, args)
     var seen = Set<String>(), hits: [JSON] = []
     for row in pages {
-        guard let id = row["id"] as? String, !seen.contains(id),
+        guard let id = row["id"] as? String, scopedID != nil || !seen.contains(id),
               let page = row["page"] as? Int, let hash = row["hash"] as? String else { continue }
-        let blocks = try lib.run("SELECT text,search,x,y,w,h FROM index_blocks WHERE id=? AND page=? ORDER BY ordinal", [id,page])
-        let searches = blocks.compactMap { $0["search"] as? String }
-        let body = searches.joined(separator: " ")
-        guard let matchRange = body.range(of: needle) else { continue }
-        let matchStart = body.distance(from: body.startIndex, to: matchRange.lowerBound)
-        let matchEnd = body.distance(from: body.startIndex, to: matchRange.upperBound)
-        var cursor = 0, first = 0, last = max(0, blocks.count - 1)
-        for index in blocks.indices {
-            let end = cursor + searches[index].count
-            if cursor <= matchStart && matchStart <= end { first = index }
-            if cursor < matchEnd && matchEnd <= end + 1 { last = index; break }
-            cursor = end + 1
+        let blocks = try lib.run("""
+            SELECT b.text,b.search,b.x,b.y,b.w,b.h,b.words,b.ocr,b.confidence,c.ordinal AS corrected
+            FROM index_blocks b LEFT JOIN index_corrections c
+              ON c.id=b.id AND c.page=b.page AND c.ordinal=b.ordinal
+            WHERE b.id=? AND b.page=? ORDER BY b.ordinal
+            """, [id,page])
+        let searches = blocks.map { $0["search"] as? String ?? "" }
+        let body = searches.joined(separator: " ") as NSString
+        // A library result represents a paper. In the reader each matching line is a stop.
+        var start = 0
+        for first in searches.indices {
+            let end = start + searches[first].utf16.count
+            defer { start = end + 1 }
+            // Include the next line(s) for phrases crossing a line break.
+            let through = min(body.length, end + needle.utf16.count - 1)
+            let match = body.range(of: needle, options: .literal, range: NSRange(location: start, length: through - start))
+            guard match.location < end,
+                  let x = blocks[first]["x"] as? Double, let y = blocks[first]["y"] as? Double,
+                  let w = blocks[first]["w"] as? Double, let h = blocks[first]["h"] as? Double else { continue }
+            var last = first, cursor = end
+            while cursor < NSMaxRange(match) && last + 1 < searches.count {
+                last += 1
+                cursor += searches[last].utf16.count + 1
+            }
+            let excerpt = max(0, first - 1)...min(blocks.count - 1, last + 1)
+            let text = blocks[excerpt].compactMap { $0["text"] as? String }.joined(separator: " ")
+            let line = blocks[first]
+            var hit: JSON = ["id": id, "hash": hash, "page": page, "text": text, "ocr": line["ocr"] as? Int == 1]
+            if (line["confidence"] as? Double ?? 0) >= 0.8 || line["corrected"] is Int {
+                hit["box"] = focusedBox(needle, words: decodedWords(line["words"]), fallback: [x,y,w,h])
+            }
+            hits.append(hit)
+            if hits.count == (scopedID == nil ? 100 : 500) { return hits }
+            if scopedID == nil { seen.insert(id); break }
         }
-        let excerptStart = max(0, first - 1), excerptEnd = min(blocks.count - 1, max(first, last) + 1)
-        guard blocks.indices.contains(first),
-              let x = blocks[first]["x"] as? Double, let y = blocks[first]["y"] as? Double,
-              let w = blocks[first]["w"] as? Double, let h = blocks[first]["h"] as? Double else { continue }
-        let text = blocks[excerptStart...excerptEnd].compactMap { $0["text"] as? String }.joined(separator: " ")
-        seen.insert(id)
-        hits.append(["id": id, "hash": hash, "page": page, "text": text,
-                     "box": [x,y,w,h], "ocr": row["ocr"] as? Int == 1])
-        if hits.count == 100 { break }
     }
     return hits
 }
@@ -364,7 +528,7 @@ func indexedPage(_ lib: Library, id: String, page: Int) throws -> JSON {
         return result
     }
     let rows = try lib.run("""
-        SELECT b.text,b.raw_text,b.x,b.y,b.w,b.h,b.confidence,
+        SELECT b.text,b.raw_text,b.x,b.y,b.w,b.h,b.confidence,b.words,b.ocr,
                CASE WHEN c.ordinal IS NULL THEN 0 ELSE 1 END AS corrected
         FROM index_blocks b LEFT JOIN index_corrections c
           ON c.id=b.id AND c.page=b.page AND c.ordinal=b.ordinal
@@ -373,14 +537,16 @@ func indexedPage(_ lib: Library, id: String, page: Int) throws -> JSON {
     let blocks: [JSON] = rows.compactMap { row in
         guard let text = row["text"] as? String, let x = row["x"] as? Double, let y = row["y"] as? Double,
               let w = row["w"] as? Double, let h = row["h"] as? Double else { return nil }
+        let words: [JSON] = decodedWords(row["words"]).map { ["text": $0.text, "box": $0.box] }
         return ["text": text, "rawText": row["raw_text"] as? String ?? text,
                 "box": [x,y,w,h], "confidence": row["confidence"] as? Double ?? 1,
-                "corrected": row["corrected"] as? Int == 1]
+                "corrected": row["corrected"] as? Int == 1, "words": words,
+                "ocr": row["ocr"] as? Int == 1]
     }
     return ["ocr": state["ocr"] as? Int == 1, "blocks": blocks]
 }
 
-private func blockKind(_ text: String) -> String {
+func blockKind(_ text: String) -> String {
     if text.range(of: #"(?i)^(fig(?:ure)?\.?|table|图|表)\s*\d"#, options: .regularExpression) != nil {
         return "caption"
     }
@@ -391,7 +557,7 @@ private func blockKind(_ text: String) -> String {
     return text.count <= 120 && (numbered || uppercase) ? "section" : "paragraph"
 }
 
-private func structuredElements(_ blocks: [JSON]) -> [JSON] {
+func structuredElements(_ blocks: [JSON]) -> [JSON] {
     var elements: [JSON] = []
     var paragraphText: [String] = []
     var paragraphBoxes: [[Double]] = []
@@ -407,7 +573,7 @@ private func structuredElements(_ blocks: [JSON]) -> [JSON] {
         guard let text = block["text"] as? String, let box = block["box"] as? [Double], box.count == 4 else { continue }
         let kind = blockKind(text)
         let gap = previousBottom.map { box[1] - $0 } ?? 0
-        if kind != "paragraph" || gap > 0.035 { flushParagraph() }
+        if kind != "paragraph" || gap > 0.035 || gap < -0.035 { flushParagraph() }
         if kind == "paragraph" {
             paragraphText.append(text)
             paragraphBoxes.append(box)
@@ -427,28 +593,30 @@ func structuredText(_ lib: Library, id: String) throws -> JSON {
     guard let paper = try lib.run("SELECT key,hash,pages FROM papers WHERE id=? AND trashed=0", [id]).first,
           let hash = paper["hash"] as? String, let key = paper["key"] as? String,
           let pages = paper["pages"] as? Int else { throw Problem("未找到这篇文献") }
+    guard pages > 0 else {
+        return ["id":id, "key":key, "hash":"", "parser":indexVersion, "state":"unavailable",
+                "incomplete":true, "error":"尚未添加 PDF", "markdown":"", "pages":[], "missing":[]]
+    }
     var outputPages: [JSON] = []
     var missing: [Int] = []
     var markdown: [String] = ["# " + key, "SHA-256 `\(hash)`"]
-    if pages > 0 {
-        for pageNumber in 1...pages {
-            let indexed = try indexedPage(lib, id: id, page: pageNumber)
-            guard indexed["pending"] as? Bool != true, let blocks = indexed["blocks"] as? [JSON] else {
-                missing.append(pageNumber)
-                markdown.append("## Page \(pageNumber) · 未识别")
-                continue
-            }
-            let elements = structuredElements(blocks)
-            outputPages.append(["page": pageNumber, "ocr": indexed["ocr"] as? Bool ?? false,
-                                "blocks": blocks, "elements": elements])
-            markdown.append("## Page \(pageNumber)")
-            for element in elements {
-                guard let kind = element["kind"] as? String, let text = element["text"] as? String else { continue }
-                switch kind {
-                case "section": markdown.append("### " + text)
-                case "caption": markdown.append("> " + text)
-                default: markdown.append(text)
-                }
+    for pageNumber in 1...pages {
+        let indexed = try indexedPage(lib, id: id, page: pageNumber)
+        guard indexed["pending"] as? Bool != true, let blocks = indexed["blocks"] as? [JSON] else {
+            missing.append(pageNumber)
+            markdown.append("## Page \(pageNumber) · 未识别")
+            continue
+        }
+        let elements = structuredElements(blocks)
+        outputPages.append(["page": pageNumber, "ocr": indexed["ocr"] as? Bool ?? false,
+                            "blocks": blocks, "elements": elements])
+        markdown.append("## Page \(pageNumber)")
+        for element in elements {
+            guard let kind = element["kind"] as? String, let text = element["text"] as? String else { continue }
+            switch kind {
+            case "section": markdown.append("### " + text)
+            case "caption": markdown.append("> " + text)
+            default: markdown.append(text)
             }
         }
     }
@@ -468,7 +636,7 @@ func correctIndex(_ lib: Library, id: String, page: Int, index: Int, text: Strin
             INSERT INTO index_corrections(id,page,ordinal,text,updated) VALUES(?,?,?,?,?)
             ON CONFLICT(id,page,ordinal) DO UPDATE SET text=excluded.text,updated=excluded.updated
             """, [id,page,index,corrected,Date().timeIntervalSince1970])
-        try lib.run("UPDATE index_blocks SET text=?,search=? WHERE id=? AND page=? AND ordinal=?",
+        try lib.run("UPDATE index_blocks SET text=?,search=?,words='[]' WHERE id=? AND page=? AND ordinal=?",
                     [corrected,searchable(corrected),id,page,index])
         let body = try lib.run("SELECT search FROM index_blocks WHERE id=? AND page=? ORDER BY ordinal", [id,page])
             .compactMap { $0["search"] as? String }.joined(separator: " ")
@@ -483,7 +651,7 @@ func indexProgress(_ lib: Library) throws -> JSON {
     let total = try lib.run("SELECT COALESCE(SUM(pages),0) AS value FROM papers WHERE trashed=0").first?["value"] as? Int ?? 0
     let rows = try lib.run("""
         SELECT i.status,COUNT(*) AS value FROM index_pages i JOIN papers p ON p.id=i.id AND p.hash=i.hash
-        WHERE p.trashed=0 AND i.version=? GROUP BY i.status
+        WHERE p.trashed=0 AND p.pages>0 AND i.version=? GROUP BY i.status
         """, [indexVersion])
     var done = 0, failed = 0
     for row in rows {

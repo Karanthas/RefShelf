@@ -24,16 +24,55 @@ export interface Paper {
   favorite: boolean
   needsReview?: boolean
   related?: string[]
+  mergedInto?: string
+  aliases?: string[]
   drafts?: {token:string;paper:Partial<Paper>}[]
   trashed: boolean
   created: number // epoch seconds
   version: number
   pages: number
+  origin?: string
+  url?: string
+  pdfURL?: string
+  otherURLs?: string[]
+  otherPDFURLs?: string[]
+  arxiv?: string
+  pmid?: string
+  originalKey?: string
+  canUndoImport?: boolean
+}
+export interface Reference {
+  token: string
+  format: 'ids'|'bib'|'ris'|'web'
+  raw: string
+  origin: string
+  project?: string
+  title?: string
+  authors?: string
+  year?: string
+  journal?: string
+  doi?: string
+  arxiv?: string
+  pmid?: string
+  url?: string
+  pdfURL?: string
+  identifier?: string
+  provider?: string
+  key?: string
+  originalKey?: string
+  keyConflict?: boolean
+  duplicate?: string
+  related?: string
+  differences?: string[]
+  missing?: string[]
+  error?: string
+  pending?: boolean
 }
 export interface Library {
   name: string
   papers: Paper[]
   projects: string[]
+  pending?: Reference[]
 }
 export type Hit = {id: string; hash?: string; page: number; text: string; box?: Box; ocr: boolean}
 export type IndexedPage = {ocr: boolean; blocks: {text: string; box: Box}[]}
@@ -41,15 +80,21 @@ export type Report = {added: number; duplicates: number; errors: {message: strin
 
 declare global {
   interface Window {
+    refshelfWindows?: boolean
     webkit?: {messageHandlers: {paper: {postMessage(data: unknown): Promise<unknown>}}}
   }
 }
 export const isNative = !!window.webkit?.messageHandlers.paper
+export const isWindows = window.refshelfWindows === true
 export async function call<T = void>(op: string, args: object = {}): Promise<T> {
   const bridge = window.webkit?.messageHandlers.paper
   if (!bridge) throw new Error('请在桌面应用中打开')
   return await bridge.postMessage({op, ...args}) as T
 }
 export function copy(text: string) {
-  return isNative ? call('copy', {text}) : navigator.clipboard.writeText(text)
+  return isNative && !isWindows ? call('copy', {text}) : navigator.clipboard.writeText(text)
+}
+export function sourceLink(paper: Paper, mark: Mark, part: Pick<Mark, 'page'|'boxes'> = mark) {
+  const box = part.boxes[0]
+  return `refshelf://open/${paper.id}/${mark.hash}/${part.page}` + (box ? '?' + box.join(',') : '')
 }

@@ -1,0 +1,146 @@
+.lg-dialog.bib-dialog > .lg-dialog-card.lg-glass {
+  --lg-dialog-width: min(440px, calc(100vw - 32px));
+  --lg-dialog-radius: 18px;
+}
+.bib-panel {
+  width: 100%;
+  grid-template-columns: minmax(0,1fr);
+  display: grid;
+  gap: 10px;
+  padding-top: 4px;
+}
+.bib-panel > .lg-segmented {
+  justify-self: start;
+}
+.bib-card {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fff9;
+}
+.bib-card > div {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+  gap: 3px;
+}
+.bib-card strong {
+  font-size: 13px;
+  color: var(--ink);
+}
+.bib-card span {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bib-card[data-status='conflict'],
+.bib-card[data-status='missing'],
+.bib-card[data-status='error'] {
+  border-color: #d6983d80;
+  background: #fff8e9;
+}
+.bib-card p {
+  flex-basis: 100%;
+  margin: 3px 0 0;
+  color: #98641d;
+  font-size: 11px;
+}
+.bib-card:has(p) {
+  flex-wrap: wrap;
+}
+.bib-code {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: #2d5f9b0c;
+  color: #41658f;
+}
+.bib-code code {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  font:
+    11px ui-monospace,
+    monospace;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bib-code > span {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: 9px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.bib-code button {
+  display: grid;
+  place-items: center;
+  padding: 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.bib-code button:hover {
+  background: #2d5f9b10;
+}
+.bib-busy {
+  justify-self: center;
+  color: var(--muted);
+}
+.bib-project-button {
+  position: relative;
+}
+.bib-project-button > span {
+  position: absolute;
+  right: 3px;
+  top: 3px;
+  width: 7px;
+  height: 7px;
+  border: 1px solid white;
+  border-radius: 50%;
+  background: #2d9b62;
+}
+.bib-project-button[data-status='problem'] > span {
+  background: #d88a21;
+}
+.bib-nav-dot {
+  width: 7px;
+  height: 7px;
+  margin-left: auto;
+  border-radius: 50%;
+  background: #d88a21;
+}
+.bib-nav-dot + small {
+  margin-left: 0;
+}
+@media (max-width: 480px) {
+  .bib-card {
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+  .bib-card > div {
+    flex-basis: 100%;
+  }
+}
+@media (prefers-color-scheme: dark) {
+  .bib-card {
+    background: #1c243080;
+  }
+  .bib-card[data-status='conflict'],
+  .bib-card[data-status='missing'],
+  .bib-card[data-status='error'] {
+    background: #4a351b80;
+  }
+  .bib-code {
+    background: #5288ca18;
+  }
+}

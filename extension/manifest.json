@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "RefShelf 文献收录",
+  "version": "0.4.0",
+  "description": "将当前论文或选中的一条 Google Scholar 结果交给 RefShelf 预览。",
+  "permissions": ["activeTab", "scripting"],
+  "icons": { "128": "refshelf.png" },
+  "action": {
+    "default_icon": "refshelf.png",
+    "default_title": "收录到 RefShelf",
+    "default_popup": "popup.html"
+  }
+}
