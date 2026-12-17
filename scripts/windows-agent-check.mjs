@@ -2,8 +2,8 @@ import { strict as assert } from 'node:assert'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { Store, INDEX_VERSION } from '../windows/store.mjs'
-import { WindowsAgent } from '../windows/agent.mjs'
+import { Store, INDEX_VERSION } from './legacy-windows/store.mjs'
+import { WindowsAgent } from './legacy-windows/agent.mjs'
 
 import { pdf, bookmarkedPDF } from './windows-fixture.mjs'
 
@@ -176,6 +176,7 @@ try {
   )
   const applied = await agent.request({ op: 'apply', operationID: 'year-1', items: [year] })
   assert.equal(applied.items[0].status, 'applied')
+  assert.equal(store.db.prepare('SELECT actor FROM papers WHERE id=?').get(main.id).actor, 'agent:AgentCheck')
   const modern = await agent.request({op: 'cite', ids: [main.id], style: 'biblatex'})
   assert.ok(modern.bib.includes('date = {2026}') && modern.bib.includes('{' + main.key + ','))
   assert.equal(
@@ -184,7 +185,10 @@ try {
   )
   assert.equal((await agent.request({ op: 'audit', operationID: 'year-1' })).items[0].status, 'applied')
   assert.equal((await agent.request({ op: 'undo', operationID: 'year-1' })).items[0].status, 'undone')
-  assert.equal((await agent.request({ op: 'undo', operationID: 'year-1' })).items[0].status, 'already-undone')
+  assert.equal(store.db.prepare('SELECT actor FROM papers WHERE id=?').get(main.id).actor, 'agent:AgentCheck')
+  const repeatedUndo = await agent.request({ op: 'undo', operationID: 'year-1' })
+  assert.equal(repeatedUndo.items[0].status, 'already-undone')
+  assert.equal(repeatedUndo.items[0].undo.client, 'AgentCheck')
   assert.equal((await store.call('snapshot')).papers.find((p) => p.id === main.id).year, '')
   const importRequest = { op: 'apply', kind: 'import', operationID: 'import-1', items: [{ source: fresh }] }
   const imported = await agent.request(importRequest)
@@ -216,7 +220,21 @@ try {
   assert.equal((await agent.request({ op: 'undo', operationID: 'merge-1' })).items[0].status, 'undone')
   assert.equal((await agent.request({ op: 'undo', operationID: 'merge-1' })).items[0].status, 'already-undone')
   await assert.rejects(agent.request({ op: 'get', id: outside.id }), { code: 'FORBIDDEN' })
-  await agent.request({ op: 'end' })
+  const retry = (await store.call('snapshot')).papers
+  const version = id => retry.find(p => p.id === id).version
+  const save = store.call.bind(store)
+  store.call = async (...args) => {
+    const value = await save(...args)
+    if (args[0] === 'save') session = false
+    return value
+  }
+  await assert.rejects(agent.request({ op: 'apply', kind: 'merge', operationID: 'revoked-1',
+    items: [{ ...merge, targetVersion: version(main.id), sourceVersion: version(copy.id) }] }), { code: 'EXPIRED' })
+  store.call = save
+  assert.equal(store.db.prepare('SELECT version FROM papers WHERE id=?').get(main.id).version, version(main.id))
+  assert.equal(store.db.prepare("SELECT count(*) AS n FROM agent_operations WHERE operation_id='revoked-1'").get().n, 0)
+  await assert.rejects(agent.request({ op: 'get', id: main.id }), { code: 'UNAUTHORIZED' })
+  session = true
   await agent.request({
     op: 'authorize',
     client: 'AgentCheck',
@@ -244,12 +262,9 @@ try {
     store.db.prepare("SELECT count(*) AS n FROM agent_operations WHERE operation_id='rollback-1'").get().n,
     0,
   )
-  session = false
-  await assert.rejects(agent.request({ op: 'get', id: main.id }), { code: 'EXPIRED' })
-  await assert.rejects(agent.request({ op: 'get', id: main.id }), { code: 'UNAUTHORIZED' })
   assert.equal(grants, 2)
   console.log(
-    'Windows Agent passed: v2 upgrade, correction retention, same-page bookmarks, replaced file refusal, scoped grants, metadata/evidence/fulltext/citation, idempotent year/import, atomic rollback, merge audit and undo, outside denial and grant-file revocation',
+    'Windows Agent passed: v2 upgrade, correction retention, scoped grants, actor attribution, revoked transaction rollback, idempotent year/import, merge audit and undo',
   )
 } finally {
   store?.close()

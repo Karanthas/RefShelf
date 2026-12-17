@@ -466,7 +466,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
         case "project": try lib.addProject(args["name"] as? String ?? "")
         case "save":
             guard let paper = args["paper"] as? JSON else { throw Problem("无效条目") }
-            let saved = try lib.save(paper)
+            let saved = try lib.save(paper, partial: args["partial"] as? Bool == true)
             scheduleIndex()
             return saved
         case "resolve":
@@ -518,7 +518,18 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
             }
             try output.write(to: target, options: .atomic)
             return true
-        case "search": return try searchIndex(lib, query: args["query"] as? String ?? "", id: id.isEmpty ? nil : id)
+        case "search":
+            let project = args["project"] as? String
+            let details = args["details"] as? Bool == true
+            let maximum = id.isEmpty ? 100 : 500
+            let first = args["firstPage"] as? Int, last = args["lastPage"] as? Int
+            let range = first.flatMap { start in last.flatMap { end in start > 0 && end >= start ? start...end : nil } }
+            var hits = try searchIndex(lib, query: args["query"] as? String ?? "", id: id.isEmpty ? nil : id,
+                                       project: project, pages: range, limit: details ? maximum + 1 : nil)
+            guard details else { return hits }
+            let truncated = hits.count > maximum
+            if truncated { hits.removeLast(hits.count - maximum) }
+            return ["items": hits, "truncated": truncated]
         case "page":
             let data = try indexedPage(lib, id: id, page: page)
             if data["pending"] as? Bool == true { preferred = (id, page); scheduleIndex() }

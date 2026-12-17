@@ -261,14 +261,16 @@ final class Library {
         String(decoding: try JSONSerialization.data(withJSONObject: metadata), as: UTF8.self)
     }
 
-    func save(_ input: JSON, actor: String = "desktop") throws -> JSON {
-        guard let id = input["id"] as? String, let version = input["version"] as? Int,
-              let trashed = input["trashed"] as? Bool, let favorite = input["favorite"] as? Bool,
+    func save(_ proposal: JSON, actor: String = "desktop", partial: Bool = false) throws -> JSON {
+        guard let id = proposal["id"] as? String, let version = proposal["version"] as? Int
+        else { throw Problem("书目字段不完整") }
+        let current = try load(id)
+        let input = partial ? current.merging(proposal) { _, edit in edit } : proposal
+        guard let trashed = input["trashed"] as? Bool, let favorite = input["favorite"] as? Bool,
               let tags = input["tags"] as? [String], let projects = input["projects"] as? [String],
               let marks = input["marks"] as? [JSON] else { throw Problem("书目字段不完整") }
-        let current = try load(id)
         guard let hash = current["hash"] as? String, let pages = current["pages"] as? Int,
-              input["hash"] as? String == hash else { throw Problem("附件版本已更改，请重新打开。") }
+              proposal["hash"] as? String == hash else { throw Problem("附件版本已更改，请重新打开。") }
         let source = actor == "desktop:import" ? input : current
         var data = source.filter { referenceFields.contains($0.key) }
         data["favorite"] = favorite

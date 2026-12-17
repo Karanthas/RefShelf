@@ -79,6 +79,11 @@ assert.equal(changes.at(-1).updates.at(-1).text.split('\r').length, 2)
 snapshot.fields = [field(1, first.insert)]
 const merged = await readWord([{ ...a, mergedInto: c.id }, b, c])
 assert.equal(merged.groups[0].entries[0].paper.id, c.id)
+await applyWord(start, 'numeric', { edit: { entries: [newEntry(a), newEntry(b), pair[0]] } })
+snapshot.fields = [field(1, changes.at(-1).insert)]
+await applyWord(await readWord([{ ...a, mergedInto: b.id }, b]), 'numeric')
+assert.equal(changes.at(-1).updates[0].text, '[1, 参见 1, p. 7 (附录)]')
+snapshot.fields = [field(1, first.insert)]
 const lost = await readWord([b, c]),
   count = changes.length
 assert.deepEqual(lost.missing, ['a'])

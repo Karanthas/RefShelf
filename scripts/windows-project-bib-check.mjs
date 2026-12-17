@@ -11,7 +11,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { ProjectBib } from '../windows/project-bib.mjs'
+import { ProjectBib } from './legacy-windows/project-bib.mjs'
 
 const root = mkdtempSync(path.join(tmpdir(), 'refshelf-project-bib-'))
 const library = path.join(root, 'Library')
@@ -124,6 +124,18 @@ try {
   const unusedPreferences = path.join(root, 'Unused', 'project-bib.json')
   assert.deepEqual(await new ProjectBib(unusedPreferences).sync(restored, store), [])
   assert.equal(existsSync(unusedPreferences), false)
+
+  const manuscript = path.join(output, 'Manuscript.bib')
+  const actual = { call: (op, args) => op === 'snapshot' ? store.call(op, args) :
+    args.ids.map(id => `@article{${papers.find(p => p.id === id).key},\n  title = {{Original}}\n}\n`).join('\n') }
+  delete papers[0].mergedInto
+  await manager.bind(restored, actual, 'Review', 'biblatex', manuscript)
+  const original = readFileSync(manuscript, 'utf8')
+  papers[0].mergedInto = 'target'
+  const [paused] = await manager.sync(restored, actual)
+  assert.equal(paused.status, 'conflict')
+  assert.match(paused.message, /Zhu2024 → Lee2025/)
+  assert.equal(readFileSync(manuscript, 'utf8'), original)
 
   papers = []
   const empty = path.join(output, 'Empty.bib')

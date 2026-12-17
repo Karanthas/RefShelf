@@ -8,22 +8,22 @@ RefShelf 将文献和笔记保存在本机。你可以在整个文献库中查�
 
 ## 在 Windows 上使用
 
-1.0.0 面向 Windows x64，使用 Microsoft Edge 打开独立窗口，随包自带 Node.js。
+1.1.0 原生版面向 Windows x64，使用 Rust 与 WebView2 Evergreen Runtime。安装目录为 `%LOCALAPPDATA%\Programs\RefShelf Native`，不会覆盖旧版程序；文献库和 Preferences 继续使用 `%LOCALAPPDATA%\RefShelf`。
 
-需要从 Chrome 或 Edge 收录论文、从笔记跳回原页时，请运行 `RefShelf-1.0.0-Windows-x64.exe`。安装程序会为当前用户注册 `refshelf://` 链接。[浏览器扩展](README.md#save-a-page-from-chrome-or-edge)沿用 `RefShelf-Connector-0.4.0.zip`。也可以完整解压应用 ZIP，打开 `RefShelf.exe`。解压版不会注册系统链接。
+安装前先备份文献库、Preferences、项目 `.bib` 和 Word 文稿，再退出旧版 RefShelf 及所有 RefShelf Agent 进程。原生安装包为 `RefShelf-1.1.0-Windows-x64.exe`；也可完整解压同名应用 ZIP 后打开 `RefShelf.exe`。旧包独立保留。原生包目前未在线发布。
 
 - **收录**　拖入 PDF 或文件夹，按 Ctrl+O 选择 PDF。在 PDF 按钮旁展开菜单，可导入 BibTeX、RIS，或粘贴 DOI、arXiv ID 和 PMID。核对后确认收录。失败的条目可在「待核对」里单独重试。稍后补 PDF 时保留原引用键。
-- **阅读**　在文献库按 Ctrl+F 查全库，在阅读器里按同一快捷键查当前论文。扫描页使用 Windows OCR，识别语言取决于系统语言包。选中英文后按 Ctrl+Enter 可调用 [Edge 本机翻译](https://learn.microsoft.com/en-us/microsoft-edge/web-ai/translator-api)，首次使用可能需要下载语言包。缺少模型时不会把选区发给云端服务。
+- **阅读**　在文献库按 Ctrl+F 查全库，在阅读器里按同一快捷键查当前论文。PDF 使用 PDFium，扫描页由 Tesseract 识别，随包提供英文和简体中文两种数据。选中英文后按 Ctrl+Enter，优先使用可用的本机 Translator；可选 Argos 适配器见 [Windows 原生说明](windows/rust/README.md)。
 - **引用与导出**　选中文献后按 Ctrl+Shift+C 复制 LaTeX 引用命令。还可以导出 BibTeX、BibLaTeX、正文 Markdown 和带原页坐标的 JSON。
 - **备份**　默认文献库位于 `%LOCALAPPDATA%\RefShelf\Library`，卸载时保留。升级或换电脑前，请先[备份文献库](#备份与恢复)。
 
 [CLI 和 MCP](mac/Contract.md) 使用上次打开的库。每次授权限定一个项目，最长十分钟。可在文献库菜单「结束所有本机授权」。项目建好后可以关闭阅读器。收录新 PDF 后，对新文献 ID 授予读取权限，即可直接查原文。指定页码时优先索引该页，查章节或证据时每次最多补两页。持有全文权限的 `fulltext` 请求会处理剩余待索引页。
 
-在 macOS 临时库中已验证关闭阅读器后的 CLI 收录、MCP 跨页查证和 CLI 全文导出。系统授权弹窗使用模拟响应。Windows 实机安装、原生渲染组件、外部链接唤起、系统对话框、OCR 和真实划译仍待验证。
+自动测试覆盖核心 Rust 路径和前端桥。Windows 实机安装、原生渲染组件、外部链接唤起、系统对话框、OCR、真实划译和 Word 集成均暂缓验证。
 
 ## 在 Mac 上使用
 
-从 [GitHub Releases](https://github.com/Karanthas/RefShelf/releases/latest) 下载 `.pkg` 安装，或解压名称含 `macOS` 的 ZIP 后把应用拖进「应用程序」。本指南适用于 RefShelf 1.0.0，已发布版本的功能以发布说明为准。
+从 [GitHub Releases](https://github.com/Karanthas/RefShelf/releases/latest) 下载 `.pkg` 安装，或解压名称含 `macOS` 的 ZIP 后把应用拖进「应用程序」。本指南适用于 RefShelf 1.1.0，已发布版本的功能以发布说明为准。
 
 如果只有源码，先按下方的[构建步骤](#开发)生成 `build/RefShelf.app`。当前构建面向 Apple Silicon 和 macOS 26，采用本地临时签名，未公证。新用户的默认文献库位于 `~/Library/Application Support/RefShelf/我的文献库`。用过 Paper Reader 的用户可继续使用原位置的文献库和旧的原文链接。
 
@@ -38,7 +38,7 @@ RefShelf 将文献和笔记保存在本机。你可以在整个文献库中查�
 
 ## 先收题录，稍后补 PDF
 
-点右上角 PDF 按钮旁的向下箭头，选「BibTeX / RIS 文件」，或粘贴 DOI、arXiv ID 和 PMID。三种标识符可混用，每行一条。文件在本机解析。点「开始查询」后，应用分别向 Crossref、arXiv 和 PubMed 查询对应标识符。点「稍后」会在当前请求结束后暂停。重开文献库后仍可从「待核对」逐条更正、重试或移除。
+点右上角 PDF 按钮旁的向下箭头，选「BibTeX / RIS」，或粘贴 DOI、arXiv ID 和 PMID。三种标识符可混用，每行一条。文件在本机解析。点「开始查询」后，应用分别向 Crossref、arXiv 和 PubMed 查询对应标识符。关闭弹窗会在当前请求结束后暂停。重开文献库后仍可从「待核对」逐条更正、重试或移除。
 
 核对项目和勾选项后，点「确认收录」。重复项默认不勾选，勾选后可把已有文献加入项目，保留人工修订。新来源和原网址都会列在书目详情中。引用键冲突时，核对原键与建议键，勾选「采用新键」才会收录。新条目尚未改动时，可在详情中点「撤销本次收录」将它移入回收站。
 
@@ -56,7 +56,8 @@ RefShelf 将文献和笔记保存在本机。你可以在整个文献库中查�
 
 - **单次导出**保存整个项目，忽略搜索条件。只需要部分文献时，勾选条目，用右上角「…」里的导出命令。
 - **自动更新**下点「开启」，在文献库外选择一个新文件。每个项目的两种格式可以各绑定一个文件。更正题录、加入或移出项目、移入回收站时都会更新。移走最后一篇后，自动书目会清空。
-- **绿点**表示已关联，**橙点**表示需要处理。外部编辑过的文件会暂停自动更新，点「更换」选择新文件，旧文件保持原样。点「停用」只解除关联。恢复到新库后需要重新选择目标。
+- **绿点**表示已关联，**橙点**表示需要处理。外部编辑过的文件会暂停自动更新，点「换新文件」选择新文件，旧文件保持原样。点「停用」只解除关联。恢复到新库后需要重新选择目标。
+- 若合并会使旧引用键消失，自动更新会暂停并保留原文件。按面板中的「旧键 → 主键」修改稿件，再点「换新文件」。首次导出仍按合并结果去重。
 - 桌面应用在打开和重新获得焦点时也会检查。关闭应用期间的改动会在下次检查时处理。
 
 按论文模板选择一种格式，将 `References.bib` [上传至 Overleaf 项目](https://docs.overleaf.com/citing-and-references/working-with-.bib-files)。面板可复制对应的文件引用命令。改过文件名时需同步修改命令，注意大小写。
@@ -96,11 +97,15 @@ Word 稿件和导出的 `.bib` 文件请另行备份。恢复后需要为副本�
 
 ## 开发
 
+评审修订版首次打开旧库时会在后台重建正文索引，期间检索结果可能不完整。若一页只有部分文字可读，点阅读器中的「部分未识别」可重试。人工校正和原始 PDF 保留。
+
+[Windows WebView2 开发预览](windows/rust/README.md)使用 `npm run preview:windows -- --library-copy <备份目录>` 打开临时副本，与正式安装包分开。
+
 `npm run check:bib` 使用独立临时目录验证自动书目更新、外部改动保护、目标丢失和更换文件。
 
 `npm run check:word` 检查引文与样式，无须 Office。在 Mac 上打开桌面版 Word 后，`npm run check -- word` 会新建临时样稿，验证保存重开、刷新、光标位置和投稿副本，最后输出样稿目录。
 
-在 macOS 上制作 Windows 包需要 Node.js 24、npm 和 PATH 中的 NSIS 3 编译器 `makensis`。安装项目依赖后，运行 `npm run check:windows` 检查独立样例库，再运行 `npm run release:windows`。保留 PDF.js 的可选依赖。打包脚本会核对 Windows 运行时和锁文件中的原生渲染组件摘要，并在 `build/release/v1.0.0-windows/` 生成安装包、应用 ZIP、扩展 ZIP、离线指南 `INSTALL.txt` 和校验和。已有目录会保留，脚本不会发布到 GitHub。
+原生包可在 Windows x64 上使用 MSVC、Node.js 24、7-Zip、Bash 和 NSIS 构建，也可在 macOS 上用 LLVM-MinGW 交叉构建。`npm run check:windows` 运行核心 Rust 测试和前端桥检查，`npm run release:windows` 调用 `scripts/windows-release.mjs`，输出到 `build/release/v1.1.0-windows-native/`。旧包和已有目录保留，脚本不会发布到 GitHub，也不代表完成 Windows 真机验证。
 
 需要 Node 24、npm 和装有 macOS 26 SDK 的 Xcode。在项目根目录运行以下命令。
 
@@ -118,7 +123,7 @@ open "build/RefShelf.app"
 
 ## 本地工具
 
-Mac 应用和 Windows 随包脚本均提供 `--cli` 和 `--mcp`。客户端经本机确认后，可在指定项目里按章节、页和段落查证，生成引文，也可申请补年份、批量收录或合并。授权时会列出 PDF 路径及合并方向。新论文不会自动加入可读范围。
+Mac 应用和 Windows `refshelf-agent.exe` 均提供 `--cli` 和 `--mcp`。Windows MCP 配置使用该可执行文件的绝对路径和参数 `["--mcp"]`。客户端经本机确认后，可在指定项目里按章节、页和段落查证，生成引文，也可申请补年份、批量收录或合并。
 
 只有 DOI 相同且格式有效的文献才能合并。点书目详情中的「附件」可打开另一份 PDF 和原批注，搜索旧引用键仍能单独导出。后续有编辑时，撤销会保留人工改动。请求示例和权限表见[本地接口](mac/Contract.md)。
 

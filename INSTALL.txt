@@ -1,15 +1,19 @@
-RefShelf 1.0.0  ·  安装与恢复  /  Installation and recovery
+RefShelf 1.1.0  ·  安装与恢复  /  Installation and recovery
 
-升级前先备份文献库，再退出 RefShelf。安装包和应用 ZIP 任选一个。
+升级前备份文献库、Preferences、项目书目和 Word 文稿，再退出 RefShelf、旧版程序及所有 Agent。安装包和应用 ZIP 任选一个。
 
 Mac  ·  Apple Silicon，macOS 26 或更高版本
 打开 .pkg 安装到「应用程序」，或解压 macOS ZIP，把 RefShelf.app 拖入「应用程序」。
 首次使用的默认库在 ~/Library/Application Support/RefShelf/我的文献库。
 
-Windows  ·  x64，需 Microsoft Edge
+Windows 原生版  ·  x64，需 WebView2 Evergreen Runtime
 运行安装程序 .exe，或完整解压 Windows ZIP 后打开 RefShelf.exe。
 要用浏览器扩展或从笔记链接返回原文，请选安装程序。
+默认安装到 %LOCALAPPDATA%\Programs\RefShelf Native，升级时替换同目录的原生版。
 默认库在 %LOCALAPPDATA%\RefShelf\Library。卸载应用会保留默认库。
+PDFium 负责 PDF；Tesseract 随包提供英文和简体中文识别数据。
+划译优先使用本机 Translator。可选的 Argos 需要另装 Python 和英中模型。
+原生包尚未在线发布，也尚未完成 Windows 真机验证。
 
 备份与恢复
 1. 点左下角库名旁的「…」，用「定位当前文献库」确认原库位置。
@@ -25,20 +29,26 @@ Windows  ·  x64，需 Microsoft Edge
 Word 稿件、导出的 .bib 和本机自动更新设置需另行保留。副本需重新绑定 .bib。
 
 
-RefShelf 1.0.0  ·  Installation and recovery
+RefShelf 1.1.0  ·  Installation and recovery
 
-Back up your library and quit RefShelf before upgrading. Choose one download.
+Back up the library, Preferences, project bibliographies and Word manuscripts,
+then quit RefShelf, the previous app and every Agent process. Choose one package.
 
 Mac  ·  Apple Silicon, macOS 26 or later
 Open the .pkg to install RefShelf in Applications, or extract the macOS ZIP
 and drag RefShelf.app to Applications.
 Default library  ~/Library/Application Support/RefShelf/我的文献库
 
-Windows  ·  x64 with Microsoft Edge
+Windows native  ·  x64 with the Evergreen WebView2 Runtime
 Run the .exe installer, or extract the entire Windows ZIP and open RefShelf.exe.
 Choose the installer for browser capture and links back to a passage.
+Default install  %LOCALAPPDATA%\Programs\RefShelf Native
 Default library  %LOCALAPPDATA%\RefShelf\Library
 Uninstalling the app leaves this library in place.
+PDFium handles PDFs. Tesseract ships with English and Simplified Chinese data.
+Local Translator is used when available. Optional Argos translation requires
+Python and an English-to-Chinese model. This build is not published online or
+verified on Windows hardware yet.
 
 Back up and restore
 1. Click … beside the library name at the bottom left. Choose 定位当前文献库

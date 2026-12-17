@@ -43,6 +43,7 @@ struct AgentCheck {
         target["doi"] = "10.1234/fixture"
         target["title"] = "Sample"
         target["authors"] = "Ada Doe"
+        target["projects"] = [project, "Other Project"]
         source["doi"] = target["doi"]
         source["title"] = target["title"]
         source["authors"] = "Different Name"
@@ -93,6 +94,20 @@ struct AgentCheck {
         let yearPlan = try items(["op":"plan","operationID":"year","items":[year]])
         let yearResult = try items(["op":"apply","operationID":"year","items":[year]])
         try require(yearPlan.first?["status"] as? String == "ready" && yearResult.first?["status"] as? String == "applied", "补年份失败")
+        _ = try ask(["op":"end"])
+        _ = try agent.request([
+            "op":"authorize", "client":"OtherAgent", "project":"Other Project", "ids":[a],
+            "sources":[], "merges":[], "permissions":["year"]
+        ]) { _ in approvals += 1; return true }
+        var hidden = false
+        do { _ = try agent.request(["op":"audit","operationID":"year"]) { _ in false } }
+        catch let problem as Problem { hidden = problem.message == "操作编号不可用" }
+        try require(hidden, "跨项目共享文献泄露了年份操作记录")
+        _ = try agent.request([
+            "op": "authorize", "client": "AgentCheck", "project": project, "ids": [a, b],
+            "sources": [fresh.path, outside.path], "merges": [["target":a, "source":b]],
+            "permissions": ["metadata", "year", "evidence", "bib", "import", "merge"]
+        ]) { _ in approvals += 1; return true }
 
         let files = [["source":fresh.path], ["source":outside.path]]
         let preview = try items(["op":"plan","kind":"import","operationID":"pdfs","items":files])
@@ -137,12 +152,12 @@ struct AgentCheck {
 
         var denied = false
         do { _ = try ask(["op":"get","id":outsideID]) } catch { denied = true }
-        try require(denied && approvals == 1, "未拒绝越界请求或重复申请授权")
+        try require(denied && approvals == 3, "未拒绝越界请求或重复申请授权")
         _ = try ask(["op":"end"])
         var ended = false
         do { _ = try ask(["op":"get","id":a]) }
         catch let problem as Problem { ended = problem.message == "Agent 请求尚未授权" }
-        try require(ended && approvals == 1, "结束任务后原文献授权仍有效")
-        print("AgentCheck passed: one grant, chapter evidence and citation, year fill, scoped import retry, merge audit and undo, outside and post-end access denied")
+        try require(ended && approvals == 3, "结束任务后原文献授权仍有效")
+        print("AgentCheck passed: project-scoped year history, chapter evidence, year fill, scoped import, merge audit and undo")
     }
 }

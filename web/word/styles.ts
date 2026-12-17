@@ -141,7 +141,7 @@ function render(node: Node, context: Context, used: Set<string>): string {
       throw new Error('内置 CSL 日期无效')
     const fallback = cjk(context.source.authors + context.source.title) ? '无日期' : 'n.d.'
     const value = clean(context.source.year)
-    return decorate(value ? value + context.yearSuffix : fallback, node)
+    return decorate((value || fallback) + context.yearSuffix, node)
   }
   if (node.name === 'names') return renderNames(node, context, used)
   if (node.name === 'group' || node.name === 'layout')

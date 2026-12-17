@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Button, Dialog, SegmentedControl } from 'glisse'
+import { Button, Modal, SegmentedControl } from 'glisse'
 import { Icon } from './Icons'
 import { call, copy } from './native'
 import './bibliography.css'
@@ -110,12 +110,11 @@ export default function Bibliography({
     })
 
   return (
-    <Dialog
+    <Modal
       className="bib-dialog"
       open={open}
       title={`项目书目 · ${project}`}
       onOpenChange={onOpenChange}
-      actions={<Button onClick={() => onOpenChange(false)}>完成</Button>}
     >
       <div className="bib-panel">
         <SegmentedControl
@@ -131,7 +130,7 @@ export default function Bibliography({
         <section className="bib-card">
           <div>
             <strong>单次导出</strong>
-            <span>{ids.length} 篇 · References.bib</span>
+            <span>{ids.length} 篇</span>
           </div>
           <Button
             size="sm"
@@ -144,7 +143,7 @@ export default function Bibliography({
         </section>
         <section className="bib-card" data-status={current?.status ?? 'idle'}>
           <div>
-            <strong>自动更新</strong>
+            <strong>{current && current.status !== 'ok' ? '更新暂停' : '自动更新'}</strong>
             <span>{current ? current.file : '未设置'}</span>
           </div>
           {current?.status === 'error' && (
@@ -152,8 +151,8 @@ export default function Bibliography({
               重试
             </Button>
           )}
-          <Button size="sm" disabled={!!busy} onClick={bind}>
-            {current ? '更换' : '开启'}
+          <Button size="sm" icon={<Icon name="folder"/>} disabled={!!busy} onClick={bind}>
+            {current ? '换新文件' : '开启'}
           </Button>
           {current && (
             <Button size="sm" disabled={!!busy} onClick={unbind}>
@@ -175,6 +174,6 @@ export default function Bibliography({
         </section>
         {busy && <small className="bib-busy">{busy}</small>}
       </div>
-    </Dialog>
+    </Modal>
   )
 }

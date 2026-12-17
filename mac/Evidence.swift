@@ -136,7 +136,7 @@ private func coverage(_ library: Library, id: String, hash: String, pages: Int,
     let expected = range ?? 1...pages
     return (expected.filter { statuses[$0] == "done" }.count,
             expected.filter { statuses[$0] == nil || statuses[$0] == "pending" },
-            expected.filter { statuses[$0] == "error" })
+            expected.filter { ["partial", "error"].contains(statuses[$0] ?? "") })
 }
 
 private func baseEvidence(_ metadata: JSON) -> JSON {
@@ -150,7 +150,7 @@ private func baseEvidence(_ metadata: JSON) -> JSON {
 private func progressIndex(_ library: Library, id: String, pages: ClosedRange<Int>, limit: Int = 2) throws -> Int {
     let done = try library.run("""
         SELECT page FROM index_pages i JOIN papers p ON p.id=i.id AND p.hash=i.hash
-        WHERE i.id=? AND i.version=? AND i.status IN ('done','error') AND i.page BETWEEN ? AND ?
+        WHERE i.id=? AND i.version=? AND i.status IN ('done','partial','error') AND i.page BETWEEN ? AND ?
         """, [id, indexVersion, pages.lowerBound, pages.upperBound])
     let known = Set(done.compactMap { $0["page"] as? Int })
     let missing = pages.lazy.filter { !known.contains($0) }.prefix(limit)
@@ -226,6 +226,7 @@ private func readEvidence(_ library: Library, metadata: JSON, args: JSON) throws
                 (!status.unavailable.isEmpty ? "unavailable" : "missing")
             result["section"] = []; result["paragraphs"] = []; result["blocks"] = []
             result["missing"] = status.missing; result["unavailable"] = status.unavailable
+            result["incomplete"] = !status.missing.isEmpty || !status.unavailable.isEmpty
             return result
         }
         let rawCursor: Int?
@@ -271,6 +272,7 @@ private func readEvidence(_ library: Library, metadata: JSON, args: JSON) throws
         indexed = try indexedPage(library, id: id, page: page)
     }
     let sections = try evidenceSections(library, id: id, hash: hash, pages: pages, allowIndexing: false)
+    let status = try coverage(library, id: id, hash: hash, pages: pages, range: page...page)
     var result = baseEvidence(metadata)
     let path = sectionPath(for: page, sections: sections)
     result["page"] = page; result["section"] = path
@@ -282,6 +284,7 @@ private func readEvidence(_ library: Library, metadata: JSON, args: JSON) throws
         result["pending"] = !unavailable; result["blocks"] = []; result["paragraphs"] = []
         result["missing"] = unavailable ? [] : [page]
         result["unavailable"] = unavailable ? [page] : []
+        result["incomplete"] = true
         if unavailable { result["error"] = "原页暂不可用" }
         return result
     }
@@ -290,7 +293,10 @@ private func readEvidence(_ library: Library, metadata: JSON, args: JSON) throws
     if let requested = args["paragraph"] as? Int {
         guard requested > 0, let selected = projected.first(where: { $0["number"] as? Int == requested }) else {
             result["state"] = "missing"; result["blocks"] = []; result["paragraphs"] = []
-            result["missing"] = []; return result
+            result["missing"] = status.missing; result["unavailable"] = status.unavailable
+            result["indexedPages"] = status.indexed
+            result["incomplete"] = !status.missing.isEmpty || !status.unavailable.isEmpty
+            return result
         }
         projected = [selected]
         result["section"] = selected["section"]
@@ -299,7 +305,9 @@ private func readEvidence(_ library: Library, metadata: JSON, args: JSON) throws
         result["blocks"] = blocks
     }
     result["state"] = "ready"; result["pending"] = false
-    result["paragraphs"] = projected; result["missing"] = []
+    result["paragraphs"] = projected; result["missing"] = status.missing
+    result["unavailable"] = status.unavailable; result["indexedPages"] = status.indexed
+    result["incomplete"] = !status.missing.isEmpty || !status.unavailable.isEmpty
     return result
 }
 
@@ -339,18 +347,20 @@ private func searchEvidence(_ library: Library, metadata: JSON, args: JSON) thro
             if let name = requestedSection { section = matchedSection(name, in: sections) }
         }
     }
-    let rawHits = try searchIndex(library, query: query, id: id)
+    let range = section.map { $0.page...$0.endPage }
+    let rawHits = try searchIndex(library, query: query, id: id, pages: range, limit: 501)
+    let rawTruncated = rawHits.count > 500
     let foldedQuery = query.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
     var hits: [JSON] = []
     if let section {
         var seenPages = Set<Int>()
-        for raw in rawHits {
-            guard hits.count < 20, let page = raw["page"] as? Int,
+        for raw in rawHits.prefix(500) {
+            guard hits.count < 21, let page = raw["page"] as? Int,
                   section.page...section.endPage ~= page, seenPages.insert(page).inserted else { continue }
             let indexed = try indexedPage(library, id: id, page: page)
             guard let blocks = indexed["blocks"] as? [JSON] else { continue }
             for paragraph in paragraphs(blocks, page: page, path: section.path,
-                                        metadata: metadata, section: section) where hits.count < 20 {
+                                        metadata: metadata, section: section) where hits.count < 21 {
                 let text = paragraph["text"] as? String ?? ""
                 guard text.folding(options: [.caseInsensitive, .diacriticInsensitive],
                                    locale: .current).contains(foldedQuery) else { continue }
@@ -363,7 +373,7 @@ private func searchEvidence(_ library: Library, metadata: JSON, args: JSON) thro
             }
         }
     } else {
-        hits = rawHits.prefix(20).compactMap { raw in
+        hits = rawHits.prefix(21).compactMap { raw in
             guard let page = raw["page"] as? Int else { return nil }
             var hit = raw
             hit["key"] = metadata["key"]; hit["version"] = metadata["version"]
@@ -372,12 +382,14 @@ private func searchEvidence(_ library: Library, metadata: JSON, args: JSON) thro
             return hit
         }
     }
-    let range = section.map { $0.page...$0.endPage }
     let status = try coverage(library, id: id, hash: hash, pages: pages, range: range)
+    let truncated = rawTruncated || hits.count > 20
+    if hits.count > 20 { hits.removeLast(hits.count - 20) }
     var result = baseEvidence(metadata)
     result["query"] = query; result["hits"] = hits; result["section"] = section?.path ?? []
     result["indexedPages"] = status.indexed; result["missing"] = status.missing
     result["unavailable"] = status.unavailable; result["incomplete"] = !status.missing.isEmpty || !status.unavailable.isEmpty
+    result["truncated"] = truncated
     result["state"] = !hits.isEmpty ? "ready" : (!status.unavailable.isEmpty && status.missing.isEmpty ? "unavailable" :
         (!status.missing.isEmpty ? "unrecognized" : "missing"))
     return result

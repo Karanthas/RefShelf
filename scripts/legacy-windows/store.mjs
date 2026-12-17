@@ -18,7 +18,8 @@ import {
 } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
-export const INDEX_VERSION = 3
+// v3 did not distinguish a mixed page with failed OCR from a fully indexed page.
+export const INDEX_VERSION = 4
 const MAX_PDF_BYTES = 192 * 1024 * 1024
 function fail(message, code = 'STORE_ERROR') {
   const error = new Error(message)
@@ -340,14 +341,15 @@ export class Store {
     result.marks = validateMarks(input.marks, hash, pages)
     return result
   }
-  #save(input, actor = 'desktop', keepDraft = true) {
+  #save(input, actor = 'desktop', keepDraft = true, partial = false) {
     object(input, '书目字段不完整')
     const id = uuid(input.id)
-    if (!Number.isInteger(input.version) || typeof input.trashed !== 'boolean')
-      fail('书目字段不完整', 'INVALID_ARGUMENT')
+    if (!Number.isInteger(input.version)) fail('书目字段不完整', 'INVALID_ARGUMENT')
     const row = this.#row(id),
       current = this.#paper(row)
     if (input.hash !== current.hash) fail('附件版本已更改，请重新打开', 'HASH_MISMATCH')
+    if (partial) input = { ...current, ...input }
+    if (typeof input.trashed !== 'boolean') fail('书目字段不完整', 'INVALID_ARGUMENT')
     const data = this.#data(input, JSON.parse(row.data), current.pages, current.hash)
     for (const project of data.projects)
       if (!this.db.prepare('SELECT 1 FROM projects WHERE name=?').get(project))
@@ -564,17 +566,18 @@ export class Store {
         if (!match) {
           // Never discard a correction or apply it to another paragraph when segmentation changes.
           this.db
-            .prepare('UPDATE win_pages SET parser=? WHERE id=? AND page=? AND hash=?')
-            .run(INDEX_VERSION, id, args.page, paper.hash)
+            .prepare("UPDATE win_pages SET parser=?,status='partial',error=? WHERE id=? AND page=? AND hash=?")
+            .run(INDEX_VERSION, args.error || '文字位置已变化，已保留原校正', id, args.page, paper.hash)
           return
         }
         corrected.set(match, row.text)
       }
       this.db
         .prepare(
-          `INSERT INTO win_pages(id,page,hash,status,ocr,error,updated,parser) VALUES(?,?,?,'done',?,NULL,?,${INDEX_VERSION}) ON CONFLICT(id,page) DO UPDATE SET hash=excluded.hash,status='done',ocr=excluded.ocr,error=NULL,updated=excluded.updated,parser=excluded.parser`,
+          `INSERT INTO win_pages(id,page,hash,status,ocr,error,updated,parser) VALUES(?,?,?,?,?,?,?,${INDEX_VERSION}) ON CONFLICT(id,page) DO UPDATE SET hash=excluded.hash,status=excluded.status,ocr=excluded.ocr,error=excluded.error,updated=excluded.updated,parser=excluded.parser`,
         )
-        .run(id, args.page, paper.hash, args.ocr || blocks.some((b) => b.ocr) ? 1 : 0, Date.now() / 1000)
+        .run(id, args.page, paper.hash, args.error ? 'partial' : 'done',
+          args.ocr || blocks.some((b) => b.ocr) ? 1 : 0, args.error || null, Date.now() / 1000)
       this.db.prepare('DELETE FROM win_blocks WHERE id=? AND page=?').run(id, args.page)
       const insert = this.db.prepare(
         'INSERT INTO win_blocks(id,page,ordinal,text,raw_text,box,confidence,words,ocr,corrected) VALUES(?,?,?,?,?,?,?,?,?,?)',
@@ -608,9 +611,10 @@ export class Store {
     if (!indexed) return { ocr: false, blocks: [], pending: true }
     if (indexed.parser < INDEX_VERSION) return { ocr: false, blocks: [], pending: true }
     if (indexed.status === 'error') return { ocr: false, blocks: [], error: indexed.error || '索引失败' }
-    if (indexed.status !== 'done') return { ocr: false, blocks: [], pending: true }
+    if (!['done', 'partial'].includes(indexed.status)) return { ocr: false, blocks: [], pending: true }
     return {
       ocr: !!indexed.ocr,
+      ...(indexed.status === 'partial' ? { partial: true, error: indexed.error || 'OCR 未完成' } : {}),
       blocks: this.db
         .prepare('SELECT * FROM win_blocks WHERE id=? AND page=? ORDER BY ordinal')
         .all(id, args.page)
@@ -639,14 +643,14 @@ export class Store {
         `
       SELECT id, hash, pages FROM papers AS p
       WHERE trashed=0 AND pages>0 AND (? IS NULL OR id=?)
-        AND pages>(SELECT count(*) FROM win_pages WHERE id=p.id AND hash=p.hash AND parser>=${INDEX_VERSION} AND status IN ('done','error'))
+        AND pages>(SELECT count(*) FROM win_pages WHERE id=p.id AND hash=p.hash AND parser>=${INDEX_VERSION} AND status IN ('done','partial','error'))
       ORDER BY created, id LIMIT 1`,
       )
       .get(scoped, scoped)
     if (!paper) return null
     // A failed page stays out of the queue until the user chooses Retry.
     const indexed = this.db.prepare(
-      "SELECT page FROM win_pages WHERE id=? AND hash=? AND parser>=? AND status IN ('done','error') ORDER BY page",
+      "SELECT page FROM win_pages WHERE id=? AND hash=? AND parser>=? AND status IN ('done','partial','error') ORDER BY page",
     )
     let page = 1
     for (const row of indexed.iterate(paper.id, paper.hash, INDEX_VERSION)) {
@@ -657,8 +661,14 @@ export class Store {
   }
   #search(args) {
     const query = clean(args.query ?? '', 512).trim()
-    if (!query) return []
+    if (!query) return args.details ? { items: [], truncated: false } : []
     const scoped = args.id === undefined ? null : uuid(args.id)
+    const project = args.project === undefined ? null : clean(args.project, 1000).trim()
+    const firstPage = args.firstPage === undefined ? null : Number(args.firstPage)
+    const lastPage = args.lastPage === undefined ? null : Number(args.lastPage)
+    if ((firstPage !== null || lastPage !== null) &&
+        (!Number.isInteger(firstPage) || !Number.isInteger(lastPage) || firstPage < 1 || lastPage < firstPage))
+      fail('页码范围无效', 'INVALID_ARGUMENT')
     // FTS5 trigrams need at least three characters. Short Chinese queries still match literally.
     const useIndex = Array.from(query).length >= 3
     const lookup = useIndex
@@ -672,11 +682,15 @@ export class Store {
       FROM win_blocks b
       JOIN win_pages i ON i.id=b.id AND i.page=b.page
       JOIN papers p ON p.id=b.id AND p.hash=i.hash
-      WHERE i.status='done' AND i.parser>=${INDEX_VERSION} AND p.trashed=0 AND ${lookup} ${scoped ? 'AND b.id=?' : ''}
+      WHERE i.status IN ('done','partial') AND i.parser>=${INDEX_VERSION} AND p.trashed=0 AND ${lookup}
+        ${project ? "AND EXISTS(SELECT 1 FROM json_each(p.data,'$.projects') WHERE value=?)" : ''}
+        ${firstPage !== null ? 'AND b.page BETWEEN ? AND ?' : ''} ${scoped ? 'AND b.id=?' : ''}
       ORDER BY p.created DESC,b.id,b.page,b.ordinal`,
       )
-      .iterate(value, ...(scoped ? [scoped] : []))
+      .iterate(value, ...(project ? [project] : []), ...(firstPage !== null ? [firstPage, lastPage] : []), ...(scoped ? [scoped] : []))
     const hits = []
+    const maximum = scoped ? 500 : 100
+    const collect = args.details ? maximum + 1 : maximum
     for (const row of rows) {
       if (!scoped && hits.at(-1)?.id === row.id) continue
       let box = parse(row.box, undefined)
@@ -686,9 +700,10 @@ export class Store {
         if (word) box = word.box
       }
       hits.push({ id: row.id, hash: row.hash, page: row.page, text: row.text, box, ocr: !!row.ocr })
-      if (hits.length >= (scoped ? 500 : 100)) break
+      if (hits.length >= collect) break
     }
-    return hits
+    if (!args.details) return hits
+    return { items: hits.slice(0, maximum), truncated: hits.length > maximum }
   }
   #verified = new Map()
   attachment(id, verifyOnly = false) {
@@ -773,18 +788,21 @@ export class Store {
     const paper = this.#paper(this.#row(id))
     if (paper.trashed || !paper.pages) fail('正文不可用', 'NOT_FOUND')
     const pages = [],
-      missing = []
+      missing = [],
+      unavailable = []
     const markdown = ['# ' + paper.key, 'SHA-256 `' + paper.hash + '`']
     for (let page = 1; page <= paper.pages; page++) {
       const indexed = this.#page({ id, page })
-      if (indexed.pending || indexed.error) {
-        missing.push(page)
+      if (indexed.pending || (indexed.error && !indexed.partial)) {
+        if (indexed.error) unavailable.push(page)
+        else missing.push(page)
         markdown.push('## Page ' + page + ' · 未识别')
         continue
       }
       const elements = structuredElements(indexed.blocks)
+      if (indexed.partial) unavailable.push(page)
       pages.push({ page, ...indexed, elements })
-      markdown.push('## Page ' + page)
+      markdown.push('## Page ' + page + (indexed.partial ? ' · OCR 未完成' : ''))
       for (const { kind, text } of elements)
         markdown.push((kind === 'section' ? '### ' : kind === 'caption' ? '> ' : '') + text)
     }
@@ -795,6 +813,8 @@ export class Store {
       parser: 'windows-pdfjs-' + INDEX_VERSION,
       pages,
       missing,
+      unavailable,
+      incomplete: !!(missing.length || unavailable.length),
       markdown: markdown.join('\n\n'),
     }
   }
@@ -979,7 +999,7 @@ export class Store {
         return true
       }
       case 'save':
-        return this.#save(args.paper)
+        return this.#save(args.paper, actor ?? 'desktop', actor === undefined, args.partial === true)
       case 'resolve':
         return this.#transaction(() => {
           const token = clean(args.token ?? '', 1000),
@@ -1073,9 +1093,9 @@ export class Store {
           .prepare(
             `INSERT INTO win_pages(id,page,hash,status,ocr,error,updated,parser) VALUES(?,?,?,'error',0,?,?,${INDEX_VERSION})
              ON CONFLICT(id,page) DO UPDATE SET parser=excluded.parser,
-             hash=excluded.hash,status=CASE WHEN win_pages.hash=excluded.hash AND win_pages.status='done' THEN 'done' ELSE 'error' END,
-             error=CASE WHEN win_pages.hash=excluded.hash AND win_pages.status='done' THEN NULL ELSE excluded.error END,
-             updated=excluded.updated WHERE win_pages.hash<>excluded.hash OR win_pages.status<>'done' OR win_pages.parser<excluded.parser`,
+             hash=excluded.hash,status=CASE WHEN win_pages.hash=excluded.hash AND win_pages.status IN ('done','partial') THEN 'partial' ELSE 'error' END,
+             error=excluded.error,
+             updated=excluded.updated WHERE win_pages.hash<>excluded.hash OR win_pages.status NOT IN ('done','partial') OR win_pages.parser<excluded.parser`,
           )
           .run(id, page, paper.hash, clean(args.error ?? '索引失败', 10000), Date.now() / 1000)
         return true
@@ -1108,7 +1128,7 @@ export class Store {
           failed = Number(
             this.db
               .prepare(
-                "SELECT count(*) AS n FROM win_pages i JOIN papers p ON p.id=i.id AND p.hash=i.hash WHERE p.trashed=0 AND i.status='error' AND i.parser>=?",
+                "SELECT count(*) AS n FROM win_pages i JOIN papers p ON p.id=i.id AND p.hash=i.hash WHERE p.trashed=0 AND i.status IN ('partial','error') AND i.parser>=?",
               )
               .get(INDEX_VERSION).n,
           )
@@ -1124,7 +1144,7 @@ export class Store {
         this.db.prepare("UPDATE store_settings SET value=? WHERE key='paused'").run(args.paused ? '1' : '0')
         return true
       case 'retry':
-        this.db.prepare("UPDATE win_pages SET status='pending',error=NULL WHERE status='error'").run()
+        this.db.prepare("UPDATE win_pages SET status='pending',error=NULL WHERE status IN ('partial','error')").run()
         return true
       case 'bib':
         return this.#bib(args.ids, args.format)

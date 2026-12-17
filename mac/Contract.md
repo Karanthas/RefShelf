@@ -10,14 +10,14 @@
 "./build/RefShelf.app/Contents/MacOS/RefShelf" --cli
 ```
 
-Windows 默认安装位置下，在 PowerShell 里运行以下命令。解压版将 `$root` 设为 `RefShelf.exe` 所在目录。
+Windows 原生版默认安装位置下，在 PowerShell 里运行以下命令。解压版将 `$root` 设为 `RefShelf.exe` 所在目录。
 
 ```powershell
-$root = Join-Path $env:LOCALAPPDATA 'Programs\RefShelf'
-& "$root\node.exe" "$root\windows\cli.mjs" --cli
+$root = Join-Path $env:LOCALAPPDATA 'Programs\RefShelf Native'
+& "$root\refshelf-agent.exe" --cli
 ```
 
-同一进程每行输入一个 JSON 对象，每行返回一个结果。MCP 客户端通过 stdio 调用，把末尾的 `--cli` 换成 `--mcp`。Mac 上用应用包内 `Contents/MacOS/RefShelf` 的绝对路径启动。Windows 上用随包的 `node.exe` 的绝对路径启动，首个参数为 `windows\cli.mjs` 的绝对路径，第二个参数为 `--mcp`。工具名为 `paper`，`arguments` 使用相同的 JSON。
+同一进程每行输入一个 JSON 对象，每行返回一个结果。MCP 客户端通过 stdio 调用，把末尾的 `--cli` 换成 `--mcp`。Mac 上用应用包内 `Contents/MacOS/RefShelf` 的绝对路径启动。Windows 上将 `command` 设为 `refshelf-agent.exe` 的绝对路径，`args` 设为 `["--mcp"]`。工具名为 `paper`，`arguments` 使用相同的 JSON。
 
 ## 授权
 
@@ -54,13 +54,14 @@ $root = Join-Path $env:LOCALAPPDATA 'Programs\RefShelf'
 
 - 优先使用 PDF 目录。没有目录时从索引中的标题推断，`source` 分别为 `outline` 和 `heading`。章节路径见 `path`，证据条目中的路径见 `section`。复杂排版请核对原页。
 - `read` 选 `page` 或 `section`。章节每次最多返回连续两页，下一次将 `continuation` 原样填入 `cursor`。可选的 `paragraph` 从 1 开始，按本次返回的页面范围编号。单段结果不附带全页文本。
-- `sections`、`read` 和 `evidence` 每次最多补索引两页。按页读取会优先处理指定页。`missing` 列出待识别页，`unavailable` 列出无法读取的页。`incomplete` 为真时，空结果不能说明原文不存在。`state` 区分 `ready`、`unrecognized`、`unavailable` 和 `missing`。
-- Windows 版的 CLI 和 MCP 可以独立解析题名、作者、DOI 和目录。收录成功后请用返回的新 ID 重新申请读取权限，无需打开阅读器。持有 `fulltext` 权限时，`fulltext` 会在返回前处理其余待识别页，长文或扫描件可能需要较长时间。授权中断前已完成的页可以复用。扫描页调用 Windows OCR，缺少识别语言时会列入 `unavailable`。
+- `sections`、`read` 和 `evidence` 每次最多补索引两页。按页读取会优先处理指定页。`missing` 列出待识别页，`unavailable` 列出读取失败或 OCR 未完成的页。此类页仍可能包含可用的文字。`incomplete` 为真时，空结果不能说明原文不存在。`state` 区分 `ready`、`unrecognized`、`unavailable` 和 `missing`。
+- `evidence` 先限定章节范围，最多返回 20 处命中。`truncated` 为真表示达到查询或输出上限，和页面覆盖状态 `incomplete` 分开判断。`fulltext` 在混排页保留已有文字，以 `partial` 和 `error` 记录 OCR 失败。
+- Windows 版的 CLI 和 MCP 可以独立解析题名、作者、DOI 和目录。收录成功后请用返回的新 ID 重新申请读取权限，无需打开阅读器。持有 `fulltext` 权限时，`fulltext` 会在返回前处理其余待识别页，长文或扫描件可能需要较长时间。授权中断前已完成的页可以复用。扫描页调用随包的 Tesseract 英文或简体中文数据；无法识别的页面会列入 `unavailable`。
 - `cite` 的 `style` 可为 `key`、`author-year`、`reference`、`latex`、`bibtex` 或 `biblatex`。前四种使用 `metadata`，后两种使用 `bib`。省略时，有 `bib` 权限就返回 BibTeX，否则返回引用键。格式化文本在 `items[].text`，缺失的出版信息会略过。导出只包含请求中明确列出的已授权 ID。`export` 支持 `"style":"biblatex"`，默认用 BibTeX。两者均在 `bib` 字段中返回文本。选择自动导出文件、更新或解除文件关联只开放给桌面端。
 
 ## 变更与撤销
 
-`plan` 可选，不改库。`apply` 会重新核对授权与输入。每批使用一个新的 `operationID`，相同编号和内容重试会取回首次执行结果。撤销后重试原请求也不会再写一次。更改内容请换编号。`audit` 和 `undo` 按编号查找原操作，仍需对应的项目和权限。版本不符的条目返回 `conflict`，重新读取版本、核对差异后再决定是否执行。
+`plan` 可选，不改库。`apply` 会重新核对授权与输入。每批使用一个新的 `operationID`，相同编号和内容重试会取回首次执行结果。撤销后重试原请求也不会再写一次。更改内容请换编号。`audit` 和 `undo` 按编号查找原操作，仍需对应的项目和权限。Mac 旧补年记录缺少原项目时，重试、查账和撤销均会拒绝，需在本机核对。Windows 撤销记录在 `undo.client` 中保留执行者。版本不符的条目返回 `conflict`，重新读取版本、核对差异后再决定是否执行。
 
 ### 收录 PDF
 

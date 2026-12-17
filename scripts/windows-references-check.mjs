@@ -2,8 +2,8 @@ import { strict as assert } from 'node:assert'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Store } from '../windows/store.mjs'
-import { References, parseReferences } from '../windows/references.mjs'
+import { Store } from './legacy-windows/store.mjs'
+import { References, parseReferences } from './legacy-windows/references.mjs'
 
 const root = mkdtempSync(join(tmpdir(), 'refshelf-references-'))
 let store
@@ -35,7 +35,6 @@ try {
   let original = snapshot.papers[0]
   assert.equal(original.key, 'Lee:2025_A')
   assert.deepEqual(original.projects, ['Review'])
-
   const macro = parseReferences(
     '@string{venue = "Journal" # " of Evidence"}\n@article{Team2025, title={A \\{Grouped\\} Study}, author={{Research and Development Team} and Lee, Ada}, year=2025, journal=venue}',
     'bib',
@@ -117,6 +116,17 @@ try {
   assert.equal(web.duplicate, original.id)
   assert.equal((await refs.call('commitReferences', { items: [{ token: web.token }] })).duplicates, 1)
   assert.equal(refs.snapshot(await store.call('snapshot')).pending.length, 0)
+  const localPDF = (
+    await store.call('importPDF', {
+      name: 'Local.pdf',
+      bytes: Buffer.from('%PDF-1.4\nlocal DOI fixture').toString('base64'),
+      pages: 1,
+      project: 'Review',
+      metadata: { title: 'Different local title', doi: 'https://doi.org/10.1234/TEST' },
+    })
+  ).paper
+  snapshot = refs.snapshot(await store.call('snapshot'))
+  assert.ok(snapshot.papers.find((item) => item.id === localPDF.id).related.includes(original.id))
   console.log(
     'Windows references passed: BibTeX/RIS/IDs, persisted retry, duplicate preservation, key approval and undo, web preview',
   )

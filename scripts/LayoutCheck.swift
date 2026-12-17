@@ -73,6 +73,14 @@ enum LayoutCheck {
               let lineBox = line["box"] as? [Double], hitBox[2] < lineBox[2] else {
             throw Problem("逐页搜索或 OCR 词框回退错误")
         }
+        try library.addProject("Review")
+        var projected = paper
+        projected["projects"] = ["Review"]
+        _ = try library.save(projected)
+        guard try searchIndex(library, query: "SECOND", project: "Review").count == 1,
+              try searchIndex(library, query: "SECOND", project: "Elsewhere").isEmpty else {
+            throw Problem("项目正文搜索没有先限定项目")
+        }
 
         let repeated = blocks.enumerated().filter { item in (item.element["text"] as? String)?.contains("REPEAT SOURCE") == true }
         guard repeated.count == 2,
@@ -88,13 +96,35 @@ enum LayoutCheck {
         }
         try correctIndex(library, id: id, page: 1, index: leftRepeat, text: "LEFT MANUAL")
         try correctIndex(library, id: id, page: 1, index: rightRepeat, text: "RIGHT MANUAL")
-        try library.run("UPDATE index_pages SET version=2 WHERE id=? AND page=1", [id])
+        try library.run("UPDATE index_pages SET version=3 WHERE id=? AND page=1", [id])
+        guard try indexedPage(library, id: id, page: 1)["pending"] as? Bool == true else {
+            throw Problem("旧索引无法证明混排页识别完整")
+        }
         _ = try indexNext(library, preferredID: id, preferredPage: 1, onlyID: id)
         let reindexed = try indexedPage(library, id: id, page: 1)["blocks"] as? [JSON] ?? []
         let corrections = reindexed.filter { $0["corrected"] as? Bool == true }
         guard corrections.count == 2, corrections.first?["text"] as? String == "LEFT MANUAL",
               corrections.last?["text"] as? String == "RIGHT MANUAL" else {
             throw Problem("重新排版后没有保留同文异位的人工校正 · \(corrections)")
+        }
+        try library.run("UPDATE index_pages SET status='partial',error='OCR unavailable' WHERE id=? AND page=1", [id])
+        let partial = try indexedPage(library, id: id, page: 1)
+        let exported = try structuredText(library, id: id)
+        let partialRead = try agentEvidence(library, paper: library.load(id),
+                                            args: ["id": id, "op": "read", "page": 1, "paragraph": 999])
+        let progress = try indexProgress(library)
+        guard partial["partial"] as? Bool == true, partial["error"] as? String == "OCR unavailable",
+              (partial["blocks"] as? [JSON])?.isEmpty == false,
+              exported["unavailable"] as? [Int] == [1], exported["incomplete"] as? Bool == true,
+              exported["state"] as? String == "unavailable",
+              partialRead["unavailable"] as? [Int] == [1], partialRead["incomplete"] as? Bool == true,
+              progress["failed"] as? Int == 1,
+              try !searchIndex(library, query: "LEFT MANUAL", id: id).isEmpty else {
+            throw Problem("局部 OCR 失败没有保留可读正文和不完整状态")
+        }
+        try retryIndex(library)
+        guard try indexedPage(library, id: id, page: 1)["pending"] as? Bool == true else {
+            throw Problem("局部 OCR 失败无法重试")
         }
         print("LayoutCheck passed: mixed OCR · column order · word and page links · scoped lines · correction carry")
     }

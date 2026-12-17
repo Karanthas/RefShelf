@@ -2,11 +2,11 @@ import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { createCanvas } from '@napi-rs/canvas'
 import { getDocument, OPS, Util } from 'pdfjs-dist/legacy/build/pdf.mjs'
-import { describe, extractPage, outline, thumbnail } from './pdf.ts'
+import { describe, extractPage, outline, thumbnail } from '../../windows/pdf.ts'
 import { recognizePNG } from './system.mjs'
 
 // Reuse the reader's offline assets in a release and PDF.js assets in a checkout.
-const assets = ['../web', '../node_modules/pdfjs-dist']
+const assets = ['../web', '../../node_modules/pdfjs-dist']
   .map((folder) => path.resolve(import.meta.dirname, folder))
   .find((folder) => existsSync(path.join(folder, 'cmaps')))
 function open(bytes) {

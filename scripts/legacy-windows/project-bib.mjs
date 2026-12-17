@@ -5,6 +5,8 @@ import path from 'node:path'
 
 const FORMATS = new Set(['bibtex', 'biblatex'])
 const digest = (value) => createHash('sha256').update(value).digest('hex')
+// Only entry headers in the verified RefShelf output start with @.
+const keys = (text) => new Set(Array.from(text.matchAll(/^@\w+\{([^,\n]+),/gm), match => match[1]))
 const samePath = (left, right) =>
   process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right
 const inside = (parent, child) => {
@@ -173,6 +175,15 @@ export class ProjectBib {
       if (digest(bytes) === binding.expected) {
         binding.status = 'ok'
         delete binding.message
+        return
+      }
+      const before = keys(current.toString('utf8')), after = keys(output)
+      const moves = snapshot.papers
+        .filter(p => p.mergedInto && before.has(p.key) && !after.has(p.key))
+        .map(p => `${p.key} → ${snapshot.papers.find(target => target.id === p.mergedInto)?.key ?? p.mergedInto}`)
+      if (moves.length) {
+        binding.status = 'conflict'
+        binding.message = '已保留原文件，请迁移引用键 · ' + moves.join('、')
         return
       }
       const temporary = await this.#stage(binding.target, output)

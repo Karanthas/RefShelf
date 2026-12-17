@@ -81,10 +81,12 @@ export type Report = {added: number; duplicates: number; errors: {message: strin
 declare global {
   interface Window {
     refshelfWindows?: boolean
+    refshelfPreview?: boolean
     webkit?: {messageHandlers: {paper: {postMessage(data: unknown): Promise<unknown>}}}
   }
 }
 export const isNative = !!window.webkit?.messageHandlers.paper
+export const isPreview = window.refshelfPreview === true
 export const isWindows = window.refshelfWindows === true
 export async function call<T = void>(op: string, args: object = {}): Promise<T> {
   const bridge = window.webkit?.messageHandlers.paper
@@ -92,7 +94,7 @@ export async function call<T = void>(op: string, args: object = {}): Promise<T> 
   return await bridge.postMessage({op, ...args}) as T
 }
 export function copy(text: string) {
-  return isNative && !isWindows ? call('copy', {text}) : navigator.clipboard.writeText(text)
+  return isNative ? call('copy', {text}) : navigator.clipboard.writeText(text)
 }
 export function sourceLink(paper: Paper, mark: Mark, part: Pick<Mark, 'page'|'boxes'> = mark) {
   const box = part.boxes[0]

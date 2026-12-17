@@ -5,7 +5,7 @@ import {
   normalizeIdentifier,
   parseWebLink,
   validateSource,
-} from '../windows/lookup.mjs'
+} from './legacy-windows/lookup.mjs'
 
 assert.equal(normalizeIdentifier('https://doi.org/10.1234/Example.', 'doi'), '10.1234/example')
 assert.equal(normalizeIdentifier('arXiv:2401.01234v2', 'arxiv'), '2401.01234v2')

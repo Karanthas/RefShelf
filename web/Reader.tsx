@@ -1,9 +1,9 @@
 import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent} from 'react'
-import {Button, Switch} from 'glisse'
-import {getDocument, GlobalWorkerOptions, TextLayer, type PDFDocumentProxy, type PDFPageProxy, type RenderTask} from 'pdfjs-dist'
+import {Button, Glass, Spinner, Switch, Toolbar} from 'glisse'
+import {getDocument, GlobalWorkerOptions, PDFDataRangeTransport, TextLayer, type PDFDocumentProxy, type PDFPageProxy, type RenderTask} from 'pdfjs-dist'
 import worker from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import {Icon} from './Icons'
-import {call, copy, isWindows, sourceLink, type Box, type Hit, type IndexedPage, type Mark, type Paper} from './native'
+import {call, copy, isPreview, isWindows, sourceLink, type Box, type Hit, type IndexedPage, type Mark, type Paper} from './native'
 import './reader.css'
 
 GlobalWorkerOptions.workerSrc = worker
@@ -14,7 +14,7 @@ type Block = IndexedPage['blocks'][number] & {
   confidence?: number; corrected?: boolean; ocr?: boolean; words?: {text: string; box: Box}[]
 }
 type Size = {width: number; height: number}
-type Index = {ocr: boolean; blocks: Block[]; pending?: boolean; error?: string}
+type Index = {ocr: boolean; blocks: Block[]; pending?: boolean; partial?: boolean; error?: string}
 type Focus = {page: number; box: Box}
 type OutlineItem = {title: string; dest?: unknown; items?: OutlineItem[]}
 const parts = (mark: Mark) => [mark, ...mark.segments ?? []]
@@ -31,8 +31,14 @@ export default function Reader(props: Props) {
   useEffect(() => {
     let closed = false
     let task: ReturnType<typeof getDocument> | undefined
+    const controller = new AbortController()
+    let ticket: string | undefined
     async function open() {
-      const [data, saved] = await Promise.all([call<string>('pdf', {id}), call<string>('position', {id})])
+      const [data, saved] = await Promise.all([isWindows ? call<{token:string;length:number}>('pdfTicket',{id,hash}) : call<string>('pdf', {id}), call<string>('position', {id})])
+      if (typeof data !== 'string') {
+        ticket=data.token
+        if (closed) {void call('closePDF',{token:ticket}).catch(()=>{});return}
+      }
       if (closed) return
       const initial = {page: 1, zoom: 100, top: 0, left: 0}
       if (saved) {
@@ -41,21 +47,50 @@ export default function Reader(props: Props) {
           if (p.hash === hash && Number.isInteger(p.page) && p.zoom >= 40 && p.zoom <= 250) Object.assign(initial, {page: p.page, zoom: p.zoom, top: +p.top || 0, left: +p.left || 0})
         } catch { notify('阅读位置已重置') }
       }
-      const binary = atob(data), bytes = new Uint8Array(binary.length)
-      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
-      task = getDocument({data: bytes, cMapUrl: '/cmaps/', cMapPacked: true, standardFontDataUrl: '/standard_fonts/', wasmUrl: '/wasm/', useWorkerFetch: false})
+      const options = {cMapUrl: '/cmaps/', cMapPacked: true, standardFontDataUrl: '/standard_fonts/', wasmUrl: '/wasm/', useWorkerFetch: false}
+      if (typeof data === 'string') {
+        const binary = atob(data), bytes = new Uint8Array(binary.length)
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+        task = getDocument({...options, data: bytes})
+      } else {
+        const read = async (start:number,end:number) => {
+          const response = await fetch(`https://pdf.refshelf.invalid/${data.token}/${start}/${end}`,{signal:controller.signal})
+          if (!response.ok) throw new Error('原文读取已过期，请重新打开')
+          const bytes = new Uint8Array(await response.arrayBuffer())
+          if (bytes.length !== end-start) throw new Error('原文读取不完整')
+          return bytes
+        }
+        const size = 256*1024
+        const transport = new PDFDataRangeTransport(data.length,await read(0,Math.min(data.length,size)),true)
+        if (closed) return
+        transport.requestDataRange = (start,end) => {
+          void (async () => {
+            const chunk = new Uint8Array(end-start)
+            for (let pos=start; pos<end; pos+=size) {
+              chunk.set(await read(pos,Math.min(end,pos+size)),pos-start)
+            }
+            if (!closed) transport.onDataRange(start,chunk)
+          })().catch(e => {if(!closed){setError(errorText(e));setOpened(undefined);void task?.destroy()}})
+        }
+        task = getDocument({...options, range:transport, rangeChunkSize:size, disableStream:true, disableAutoFetch:true})
+      }
       const pdf = await task.promise
       if (closed) return
       const {width, height} = (await pdf.getPage(1)).getViewport({scale: 1})
       if (!closed) setOpened({pdf, initial, size: {width, height}})
     }
     open().catch(e => { if (!closed) setError(errorText(e)) })
-    return () => { closed = true; void task?.destroy() }
+    return () => {
+      closed = true
+      controller.abort()
+      void task?.destroy()
+      if (ticket) void call('closePDF',{token:ticket}).catch(()=>{})
+    }
   }, [id, hash])
   if (opened) return <DocumentView {...props} {...opened}/>
   return <div className="reader"><div className="rd-status"><p>{error || '打开原文…'}</p>
     <Button size="sm" onClick={onBack}>返回文献库</Button>
-    {error && <Button size="sm" onClick={() => call('original', {id}).catch(e => notify(errorText(e)))}>{isWindows?'用系统应用打开':'用预览打开'}</Button>}
+    {error && !isPreview && <Button size="sm" onClick={() => call('original', {id}).catch(e => notify(errorText(e)))}>{isWindows?'用系统应用打开':'用预览打开'}</Button>}
   </div></div>
 }
 
@@ -83,6 +118,15 @@ function DocumentView({paper, hit, pdf, initial, size, notify, onSave, onBack}: 
   const [previous, setPrevious] = useState<Mark>()
   const [popup, setPopup] = useState<{left: number; top?: number; bottom?: number}>()
   const [automatic, setAutomatic] = useState(false)
+  const [pack, setPack] = useState(isWindows ? 'checking' : '')
+  useEffect(() => {
+    if (isWindows) void call<string>('translationStatus').then(setPack).catch(() => setPack('unavailable'))
+  }, [])
+  const unavailable = pack === 'unavailable'
+  const packLabel = ({
+    checking: '检测中', timeout: '重试划译', unavailable: '划译不可用',
+    downloadable: '下载语言包', downloading: '下载中', available: '离线翻译',
+  } as Record<string, string>)[pack] ?? '翻译'
   const [saving, setSaving] = useState(false)
   const [translating, setTranslating] = useState(false)
   const [failure, setFailure] = useState('')
@@ -183,11 +227,13 @@ function DocumentView({paper, hit, pdf, initial, size, notify, onSave, onBack}: 
   }, [fit, page, zoom])
 
   async function translate(mark: Mark) {
+    if (unavailable || pack === 'checking') return
     const token = ++request.current
     setFailure(''); setTranslating(true)
     try {
       const translation = await call<string>('translate', {text: source(mark)})
       if (token !== request.current) return
+      if (isWindows) setPack('available')
       setDraft(m => m && {...m, translation})
       if (translation.length > 110) edit()
     } catch (e) { if (token === request.current) setFailure(errorText(e)) }
@@ -222,7 +268,7 @@ function DocumentView({paper, hit, pdf, initial, size, notify, onSave, onBack}: 
       setPopup(innerHeight - rect.bottom < 195 ? {left, bottom: innerHeight - rect.top + 9} : {left, top: Math.max(60, rect.bottom + 9)})
     }
     if (rect) setFocus(undefined)
-    if (automatic && !unordered) void translate(mark)
+    if (automatic && !unordered && (!isWindows || pack === 'available')) void translate(mark)
   }
   function selectRegion(selectedPage: number, box: Box) {
     const token = ++request.current
@@ -316,12 +362,12 @@ function DocumentView({paper, hit, pdf, initial, size, notify, onSave, onBack}: 
   const existing = marks.some(m => m.id === draft?.id)
   const actions = draft && <>
     <div className="rd-row">
-      <Button size="sm" variant="filled" tint="var(--accent)" title={isWindows?'英译简中 Ctrl+Enter':'英译简中 ⌘↩'} loading={translating} onClick={() => translate(draft)}>{failure ? '重试' : '翻译'}</Button>
-      <button onClick={() => copyText(source(draft))}>复制</button>
+      <Button size="sm" variant="filled" disabled={unavailable || pack==='checking'} title={pack==='timeout'?'语言包检测超时':isWindows?'英译简中 Ctrl+Enter':'英译简中 ⌘↩'} loading={translating} onClick={() => translate(draft)}>{failure ? '重试' : packLabel}</Button>
+      <button title="复制原文" aria-label="复制原文" onClick={() => copyText(source(draft))}><Icon name="copy" size={16}/></button>
       <button title="复制原文回链" aria-label="复制原文回链" onClick={() => copyText(sourceLink(paper, draft))}><Icon name="link" size={15}/></button>
       {popup && <>
         <button disabled={saving || translating} onClick={() => save(draft)}>{draft.translation ? '保存' : '高亮'}</button>
-        <button onClick={edit}>笔记</button>
+        <button title="笔记" aria-label="笔记" onClick={edit}><Icon name="note" size={16}/></button>
         {lastPage < pdf.numPages && <button title="继续在下一页选择文字" onClick={() => {
           const next = lastPage + 1; jump(next, undefined, true); setPrevious({...draft, translation: ''})
         }}>续选</button>}
@@ -374,8 +420,8 @@ function DocumentView({paper, hit, pdf, initial, size, notify, onSave, onBack}: 
   }, [marks, hash])
   return <div className="reader">
     <header className="rd-bar">
-      <div className="rd-row"><Button size="sm" icon={<span className="rd-back"><Icon name="arrow" size={15}/></span>} onClick={onBack}>文献库</Button><strong title={paper.title}>{paper.title}</strong></div>
-      <div className="rd-row rd-pages">
+      <div className="rd-row"><Button aria-label="返回文献库" title="返回文献库" icon={<span className="rd-back"><Icon name="arrow"/></span>} onClick={onBack}/><strong title={paper.title}>{paper.title}</strong></div>
+      <Glass className="rd-row rd-pages">
         <button disabled={page <= 1} title="上一页" aria-label="上一页" onClick={() => jump(page - 1, undefined, true)}><span className="rd-back"><Icon name="arrow"/></span></button>
         <input key={page} aria-label="页码" inputMode="numeric" defaultValue={page} onFocus={e => e.target.select()}
           onBlur={e => { const n = Number(e.target.value); e.target.value = String(page); if (n !== page) jump(n, undefined, true) }}
@@ -385,18 +431,24 @@ function DocumentView({paper, hit, pdf, initial, size, notify, onSave, onBack}: 
         <button title="缩小" aria-label="缩小" disabled={zoom <= 40} onClick={() => resize(zoom - 10)}><Icon name="minus"/></button>
         <button title={fit ? '恢复 100%' : '适合宽度'} aria-pressed={fit} onClick={() => fit ? resize(100) : setFit(true)}>{fit ? '适宽' : zoom + '%'}</button>
         <button title="放大" aria-label="放大" disabled={zoom >= 250} onClick={() => resize(zoom + 10)}><Icon name="plus"/></button>
-      </div>
+      </Glass>
       <div className="rd-row rd-tools">
-        {currentIndex?.pending && !currentIndex.error && <span>识别中…</span>}
-        {currentIndex?.error && <button title={currentIndex.error} onClick={() => call('retry').then(async() => {if(isWindows)await (await import('./WindowsImport')).resumeWindowsIndexing();setReload(n => n + 1)}).catch(report)}>重试识别</button>}
-        <button title="目录" aria-label="目录" aria-pressed={sidebar === 'outline'} onClick={() => panel('outline')}><Icon name="list"/></button>
-        <button title={`查找正文 ${isWindows?'Ctrl+F':'⌘F'}`} aria-label="查找正文" aria-pressed={findOpen} onClick={findOpen ? closeFind : showFind}><Icon name="search"/></button>
-        {currentIndex?.ocr && <button aria-pressed={sidebar === 'ocr'} onClick={() => panel('ocr')}>OCR 校对</button>}
-        <button title="框选识别" aria-label="框选识别" aria-pressed={region !== undefined} onClick={() => { dismiss(); if (region === undefined) setRegion(page) }}>
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M3 8V4h5m8 0h5v4m0 8v4h-5m-8 0H3v-4M8 10h8M8 14h6"/></svg>
-        </button>
-        <span>选中即译</span><Switch aria-label="选中即译" checked={automatic} onCheckedChange={setAutomatic}/>
-        <button aria-pressed={sidebar === 'notes'} title="高亮与笔记" onClick={() => panel('notes')}><Icon name="note"/>笔记{marks.length ? ' ' + marks.length : ''}</button>
+        {currentIndex?.pending && !currentIndex.error && <Spinner aria-label="识别中" size="sm"/>}
+        {currentIndex?.error && <Button size="sm" tint="#985617" icon={<Icon name="restore"/>} title={currentIndex.error}
+          aria-label={currentIndex.partial?'识别不完整，重试':'重试识别'}
+          onClick={() => call('retry').then(() => setReload(n => n + 1)).catch(report)}>
+          {currentIndex.partial?'部分未识别':'重试识别'}
+        </Button>}
+        <Toolbar aria-label="阅读工具" items={[[
+          {label:'目录', icon:<Icon name="list"/>, pressed:sidebar==='outline', onSelect:()=>panel('outline')},
+          {label:'查找正文', icon:<Icon name="search"/>, pressed:findOpen, onSelect:findOpen ? closeFind : showFind},
+          ...(currentIndex?.ocr ? [{label:'OCR 校对', icon:<Icon name="ocr"/>, pressed:sidebar==='ocr', onSelect:()=>panel('ocr')}] : []),
+          {label:'框选识别', icon:<Icon name="scan"/>, pressed:region!==undefined, onSelect:()=>{dismiss(); if(region===undefined)setRegion(page)}},
+          {label:'高亮与笔记', icon:<Icon name="note"/>, pressed:sidebar==='notes', onSelect:()=>panel('notes')},
+        ]]}/>
+        {unavailable ? <span>划译不可用</span> : <label className="auto-translate" title={isWindows ? '选中即译 · '+packLabel : '选中即译'}>
+          <Icon name="translate"/><Switch aria-label="选中即译" disabled={isWindows && pack!=='available'} checked={automatic} onCheckedChange={setAutomatic}/>
+        </label>}
       </div>
     </header>
     {findOpen && <form className="rd-find" onSubmit={e => { e.preventDefault(); if (hits.length) nextHit(1); else void find() }}>
@@ -421,7 +473,7 @@ function DocumentView({paper, hit, pdf, initial, size, notify, onSave, onBack}: 
       {sidebar && <aside className="rd-side">
         <div className="rd-row rd-heading"><strong>{sidebar === 'notes' ? '高亮与笔记' : sidebar === 'ocr' ? 'OCR 校对' : sidebar === 'outline' ? '目录' : '摘录笔记'}</strong>
           <button aria-label="关闭侧栏" onClick={() => { dismiss(); setSidebar(undefined) }}><Icon name="close"/></button></div>
-        {sidebar === 'outline' && (outline.length ? <Outline nodes={outline} open={openDestination}/> : <p>这篇论文没有目录</p>)}
+        {sidebar === 'outline' && (outline.length ? <Outline nodes={outline} open={openDestination}/> : <p>暂无目录</p>)}
         {sidebar === 'notes' && <>
           {!marks.length && <p>暂无标注</p>}
           {marks.slice().reverse().map(m => <button key={m.id} className="rd-quote" onClick={() => openNote(m)}>
@@ -439,7 +491,7 @@ function DocumentView({paper, hit, pdf, initial, size, notify, onSave, onBack}: 
             {existing && <button disabled={saving} className="rd-remove" onClick={() => save(draft, true)}>移除标注</button>}</div>
         </>}
         {sidebar === 'ocr' && <>
-          <p>第 {page} 页 · {currentIndex?.error || (currentIndex?.ocr ? '橙色下划线待核' : currentIndex?.pending ? '识别中…' : '无识别文字')}</p>
+          <p>第 {page} 页 · {currentIndex?.error || (currentIndex?.ocr ? 'OCR' : currentIndex?.pending ? '识别中…' : '无识别文字')}</p>
           {currentIndex?.ocr && currentIndex.blocks.map((block, i) => block.ocr !== false &&
             <form className="rd-correction" key={page + '-' + i + block.text} onSubmit={async e => {
               e.preventDefault()
@@ -454,7 +506,7 @@ function DocumentView({paper, hit, pdf, initial, size, notify, onSave, onBack}: 
         </>}
       </aside>}
     </div>
-    {popup && draft && <div className="rd-popover" style={popup} onMouseDown={e => { if (e.target instanceof Element && e.target.closest('button')) e.preventDefault() }}>{actions}</div>}
+    {popup && draft && <Glass className="rd-popover" style={popup} onMouseDown={e => { if (e.target instanceof Element && e.target.closest('button')) e.preventDefault() }}>{actions}</Glass>}
   </div>
 }
 
@@ -556,7 +608,7 @@ function PageView({pdf, id, page, zoom, stage, index, reload, highlights, focus,
       run.style.transform = 'scaleX(' + el.offsetWidth / Math.max(1, run.offsetWidth) + ')'
     }}><span>{b.text.trimEnd()}</span>{b.text.slice(b.text.trimEnd().length)}</span>)}</div>}
     <div className="rd-links">{links.map((link, i) => link.url
-      ? <a key={i} style={bounds(link.box)} href={link.url} target="_blank" rel="noreferrer" aria-label="打开论文链接"/>
+      ? !isPreview && <a key={i} style={bounds(link.box)} href={link.url} target="_blank" rel="noreferrer" aria-label="打开论文链接"/>
       : <button key={i} style={bounds(link.box)} onClick={() => onDestination(link.dest)} aria-label="跳转到文内链接"/>)}</div>
     {region && <div className="rd-region" onPointerDown={drag} onPointerMove={drag} onPointerUp={drag} onPointerCancel={() => setRectangle(undefined)}>
       {rectangle && <i style={bounds(rectangle)}/>}

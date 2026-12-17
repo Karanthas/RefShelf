@@ -93,6 +93,15 @@ struct ProjectBibCheck {
         try FileManager.default.createDirectory(at: another, withIntermediateDirectories: false)
         guard try manager.list(library: another).isEmpty else { throw Problem("恢复库继承了旧绑定") }
 
+        let manuscript = output.appendingPathComponent("manuscript.bib")
+        let original = Data("@article{Old,\n  title = {{Original}}\n}\n".utf8)
+        _ = try manager.bind(library: another, project: "论文", format: "bibtex", target: manuscript, content: original)
+        links = try manager.sync(library: another, snapshot: snapshot, render: render)
+        guard links.first?["status"] as? String == "conflict",
+              (links.first?["message"] as? String)?.contains("Old → Alpha") == true,
+              try Data(contentsOf: manuscript) == original else { throw Problem("合并丢失了文稿旧键") }
+        _ = try manager.unbind(library: another, project: "论文", format: "bibtex")
+
         let empty = output.appendingPathComponent("empty.bib")
         _ = try manager.bind(library: another, project: "空项目", format: "bibtex", target: empty,
                              content: Data("old".utf8))

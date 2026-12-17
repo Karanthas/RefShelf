@@ -38,6 +38,9 @@ try {
                 year='补空缺年份、查看记录和撤销'; import='收录指定 PDF、查看记录和撤销'; merge='合并指定文献、查看差异和撤销'
             }
             $permissions = @($request.permissions | ForEach-Object { Safe-Line $permissionLabels[[string]$_] }) -join '、'
+            $contentNotice = if (@($request.permissions) -contains 'evidence' -or @($request.permissions) -contains 'fulltext') {
+                "`r`n所选原文可能会发送给请求任务使用的模型。"
+            } else { '' }
             $form = [System.Windows.Forms.Form]::new()
             $form.Text = 'RefShelf 本地任务授权'
             $form.StartPosition = 'CenterScreen'
@@ -48,7 +51,7 @@ try {
             $summary = [System.Windows.Forms.Label]::new()
             $summary.Location = [System.Drawing.Point]::new(18, 16)
             $summary.Size = [System.Drawing.Size]::new(510, 76)
-            $summary.Text = "允许本次文献任务？`r`n请求进程 · $identity`r`n有效期 · 最多 10 分钟，可在文献库菜单结束授权"
+            $summary.Text = "允许本次文献任务？`r`n请求进程 · $identity`r`n有效期 · 最多 10 分钟，可在文献库菜单结束授权$contentNotice"
             $details.Insert(0, "文献库 · $(Safe-Line $request.library)`r`n项目 · $(Safe-Line $request.project)`r`n权限 · $permissions`r`n")
             $box = [System.Windows.Forms.TextBox]::new()
             $box.Location = [System.Drawing.Point]::new(18, 98)

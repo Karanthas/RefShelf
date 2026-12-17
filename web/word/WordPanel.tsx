@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Button, Checkbox, Dialog, Input, SearchField, SegmentedControl, Spinner } from 'glisse'
+import { Button, Checkbox, Modal, Input, SearchField, SegmentedControl, Spinner } from 'glisse'
 import { Icon } from '../Icons'
 import type { Paper } from '../native'
 import { applyWord, copyWord, newEntry, previewWord, readWord, type WordDoc } from './document'
@@ -176,22 +176,21 @@ export default function WordPanel({ open, papers, initialIDs, onOpenChange, noti
   const editing = !!group
   const canApply = !!entries.length && (choice === 'new' || editing) && !busy && (editing || !!doc?.canInsert)
   return (
-    <Dialog
+    <Modal
       className="word-dialog"
       open={open}
       title="Word 引用"
       onOpenChange={onOpenChange}
-      actions={
+      footer={doc && (
         <>
-          <Button onClick={() => onOpenChange(false)}>关闭</Button>
-          <Button disabled={!doc || !!busy} onClick={refresh}>
+          <Button icon={<Icon name="restore"/>} disabled={!!busy} onClick={refresh}>
             刷新全部
           </Button>
           <Button variant="filled" disabled={!canApply} onClick={apply}>
             {editing ? '应用' : '插入'}
           </Button>
         </>
-      }
+      )}
     >
       <div className="word-panel">
         {loading ? (
@@ -241,7 +240,7 @@ export default function WordPanel({ open, papers, initialIDs, onOpenChange, noti
                 />
                 {style !== doc.style && <span className="word-pending">待应用</span>}
                 <div className="word-head-actions">
-                  <Button size="sm" disabled={!!busy} onClick={bibliography}>
+                  <Button size="sm" icon={<Icon name="book"/>} disabled={!!busy} onClick={bibliography}>
                     {doc.hasBibliography ? '更新书目' : '插入书目'}
                   </Button>
                   <Button size="sm" icon={<Icon name="copy" size={15} />} disabled={!!busy} onClick={makeCopy}>
@@ -264,7 +263,6 @@ export default function WordPanel({ open, papers, initialIDs, onOpenChange, noti
                     <strong>{replaceAt === undefined ? '文献' : '重新关联'}</strong>
                     {replaceAt !== undefined && <button onClick={() => setReplaceAt(undefined)}>取消</button>}
                   </div>
-                  {replaceAt !== undefined && <p className="word-relink">选择替代文献，页码与前后缀将保留</p>}
                   <SearchField
                     value={query}
                     aria-label="搜索文献"
@@ -367,7 +365,7 @@ export default function WordPanel({ open, papers, initialIDs, onOpenChange, noti
                           </div>
                           {missing && (
                             <div className="word-missing">
-                              <span>未找到原条目，已保留快照</span>
+                              <span>原条目缺失</span>
                               <button onClick={() => setReplaceAt(index)}>重新关联</button>
                             </div>
                           )}
@@ -376,7 +374,7 @@ export default function WordPanel({ open, papers, initialIDs, onOpenChange, noti
                             <Input
                               aria-label={`${entry.paper.title} 页码`}
                               value={entry.locator}
-                              placeholder="例如 12–14"
+                              placeholder="12–14"
                               onValueChange={(locator) => patchEntry(index, { locator })}
                             />
                           </label>
@@ -407,8 +405,7 @@ export default function WordPanel({ open, papers, initialIDs, onOpenChange, noti
                     {!entries.length && (
                       <div className="word-empty-selection">
                         <Icon name="doc" size={30} />
-                        <strong>选择左侧文献</strong>
-                        <span>{doc.canInsert || editing ? '可一次插入多篇' : '请先在 Word 中放置光标'}</span>
+                        <strong>{doc.canInsert || editing ? '选择文献' : '请在 Word 正文放置光标'}</strong>
                       </div>
                     )}
                   </div>
@@ -430,6 +427,6 @@ export default function WordPanel({ open, papers, initialIDs, onOpenChange, noti
           )
         )}
       </div>
-    </Dialog>
+    </Modal>
   )
 }

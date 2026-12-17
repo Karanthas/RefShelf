@@ -1,7 +1,4 @@
-.lg-dialog.bib-dialog > .lg-dialog-card.lg-glass {
-  --lg-dialog-width: min(440px, calc(100vw - 32px));
-  --lg-dialog-radius: 18px;
-}
+.bib-dialog { --lg-modal-width: 440px; --lg-modal-radius: 18px }
 .bib-panel {
   width: 100%;
   grid-template-columns: minmax(0,1fr);
@@ -47,8 +44,13 @@
 .bib-card p {
   flex-basis: 100%;
   margin: 3px 0 0;
-  color: #98641d;
-  font-size: 11px;
+  color: #895516;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+  max-height: 25vh;
+  overflow: auto;
 }
 .bib-card:has(p) {
   flex-wrap: wrap;
@@ -115,12 +117,10 @@
 .bib-nav-dot {
   width: 7px;
   height: 7px;
-  margin-left: auto;
+  display: inline-block;
+  margin-left: 7px;
   border-radius: 50%;
   background: #d88a21;
-}
-.bib-nav-dot + small {
-  margin-left: 0;
 }
 @media (max-width: 480px) {
   .bib-card {
@@ -129,18 +129,5 @@
   }
   .bib-card > div {
     flex-basis: 100%;
-  }
-}
-@media (prefers-color-scheme: dark) {
-  .bib-card {
-    background: #1c243080;
-  }
-  .bib-card[data-status='conflict'],
-  .bib-card[data-status='missing'],
-  .bib-card[data-status='error'] {
-    background: #4a351b80;
-  }
-  .bib-code {
-    background: #5288ca18;
   }
 }

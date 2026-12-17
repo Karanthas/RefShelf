@@ -4,7 +4,7 @@
   height: 100vh;
   min-width: 0;
   color: var(--ink);
-  background: #e9ecf1;
+  background: linear-gradient(125deg,#e5edf8,#eef1f6 62%,#e6edf9);
   font-size: 13px;
   -webkit-user-select: none;
   user-select: none;
@@ -15,11 +15,11 @@
   display: grid;
   grid-template-columns: minmax(0,1fr) auto minmax(max-content,1fr);
   align-items: center;
-  min-height: 54px;
+  min-height: 62px;
   gap: 18px;
   padding: 0 18px;
   border-bottom: 1px solid var(--line);
-  background: #fbfcfe;
+  background: #ffffff45;
   white-space: nowrap;
 }
 .reader .rd-row { display: flex; align-items: center; min-width: 0; gap: 6px }
@@ -33,7 +33,9 @@
 .reader .rd-back { display: flex; transform: rotate(180deg) }
 .reader .rd-tools { justify-content: flex-end; gap: 9px }
 .reader .rd-tools > span, .reader .rd-pages > span { color: var(--muted); font-size: 12px }
-.reader .rd-pages { font-variant-numeric: tabular-nums; gap: 4px }
+.reader .rd-pages { font-variant-numeric: tabular-nums; padding: 3px 5px; gap: 3px; border-radius: 20px }
+.reader .auto-translate { display: flex; align-items: center; gap: 6px; color: var(--muted) }
+.reader .rd-bar .rd-pages button { border-radius: 15px }
 .reader .rd-pages i { border-left: 1px solid var(--line); height: 17px; margin: 0 9px }
 .reader .rd-pages input {
   width: 43px;
@@ -145,7 +147,7 @@
 .reader .rd-text br::selection { background: transparent }
 .reader .rd-ocr span > span { display: inline-block; position: static; font-family: sans-serif }
 .reader .rd-unsure { border-bottom: 1px dashed #e38c19 }
-.reader .rd-float, .reader .rd-popover {
+.reader .rd-float {
   position: fixed;
   z-index: 3;
   border: 1px solid #20375818;
@@ -156,7 +158,7 @@
   padding: 9px 11px;
 }
 .reader .rd-float { left: 50%; bottom: 24px; transform: translateX(-50%); max-width: 75vw }
-.reader .rd-popover { width: 334px; max-height: 185px; overflow: auto }
+.reader .rd-popover { position: fixed; z-index: 3; border-radius: 18px; padding: 9px 11px; --lg-glass: #ffffffed; --lg-blur: 20px; width: 334px; max-height: 185px; overflow: auto }
 .reader .rd-popover .rd-row { gap: 1px; justify-content: space-between }
 .reader .rd-popover p, .reader .rd-side p { line-height: 1.6; color: var(--muted); margin: 8px 0 }
 .reader .rd-side {
@@ -248,4 +250,10 @@
   .reader .rd-bar { gap: 6px; padding-inline: 10px }
   .reader .rd-tools { gap: 4px }
   .reader .rd-pages i { margin-inline: 4px }
+}
+@media (max-width: 790px) {
+  .reader .rd-bar { grid-template-columns: auto 1fr; padding-block: 8px }
+  .reader .rd-tools { grid-column: 1/-1; justify-content: center }
+  .reader .rd-bar strong { display: none }
+  .reader .rd-pages { justify-self: center }
 }

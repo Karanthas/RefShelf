@@ -2,10 +2,10 @@ import { strict as assert } from 'node:assert'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, readdirSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Store, libraryPath } from '../windows/store.mjs'
+import { Store, libraryPath } from './legacy-windows/store.mjs'
 import { pdf } from './windows-fixture.mjs'
-import { parseReferences } from '../windows/references.mjs'
-import { ProjectBib } from '../windows/project-bib.mjs'
+import { parseReferences } from './legacy-windows/references.mjs'
+import { ProjectBib } from './legacy-windows/project-bib.mjs'
 
 // Small, text-only PDF. CI needs neither a personal paper nor a Windows file picker.
 const line = 'The effect did not exceed 15 percent.'
@@ -47,19 +47,37 @@ try {
   assert.equal(await db.call('nextPage'), null)
   await db.call('pause', { paused: false })
   assert.deepEqual(await db.call('nextPage'), { id, hash, page: 1 })
-  await db.call('indexPage', { id, hash, page: 1, ocr: false, blocks: [{ text: line, box }] })
+  await db.call('indexPage', { id, hash, page: 1, ocr: false, error: 'OCR unavailable', blocks: [{ text: line, box }] })
   assert.equal(await db.call('nextPage'), null)
+  assert.equal((await db.call('page', { id, page: 1 })).partial, true)
+  assert.equal((await db.call('progress')).failed, 1)
   assert.deepEqual(await db.call('search', { query: 'Evidence' }), [])
   const hit = (await db.call('search', { query: '15 percent' }))[0]
   assert.equal(hit.id, id)
   assert.equal(hit.page, 1)
+  assert.deepEqual(await db.call('search', { query: '15 percent', project: 'Elsewhere', details: true }), {
+    items: [], truncated: false,
+  })
+  assert.equal((await db.call('search', { query: '15 percent', project, details: true })).items[0].id, id)
   assert.equal(await db.call('pdf', { id }), bytes)
   await db.call('correct', { id, page: 1, index: 0, text: line + ' 核对' })
   assert.equal((await db.call('search', { query: '核对', id }))[0].page, 1)
   const document = JSON.parse(await db.call('json', { id }))
+  assert.deepEqual(document.unavailable, [1])
+  assert.equal(document.incomplete, true)
   assert.deepEqual(document.pages[0].blocks[0].box, box)
   assert.equal(document.pages[0].blocks[0].text, line + ' 核对')
   assert.ok((await db.call('markdown', { id })).includes(line + ' 核对'))
+  // v3 stored a mixed page as complete even when OCR failed.
+  db.db.prepare("UPDATE win_pages SET parser=3,status='done',error=NULL WHERE id=?").run(id)
+  assert.deepEqual(await db.call('nextPage'), { id, hash, page: 1 })
+  await db.call('indexPage', { id, hash, page: 1, blocks: [{ text: 'New segmentation', box }] })
+  assert.equal((await db.call('page', { id, page: 1 })).partial, true)
+  assert.equal(await db.call('nextPage'), null)
+  await db.call('retry')
+  await db.call('indexPage', { id, hash, page: 1, blocks: [{ text: line, box }] })
+  assert.equal((await db.call('page', { id, page: 1 })).blocks[0].text, line + ' 核对')
+  assert.equal((await db.call('progress')).failed, 0)
   const mark = {
     id: 'note-1',
     page: hit.page,
@@ -70,7 +88,7 @@ try {
     hash,
   }
   await db.call('save', { paper: { ...original, marks: [mark] } })
-  await assert.rejects(db.call('save', { paper: { ...original, title: 'Stale edit' } }), {
+  await assert.rejects(db.call('save', { partial: true, paper: { id, hash, version: original.version, title: 'Stale edit' } }), {
     code: 'VERSION_CONFLICT',
   })
   db.close()
@@ -78,6 +96,7 @@ try {
   const current = (await db.call('snapshot')).papers[0]
   assert.deepEqual(current.marks, [mark])
   assert.equal(current.drafts[0].paper.title, 'Stale edit')
+  assert.deepEqual(current.drafts[0].paper.marks, [mark])
   const bib = join(root, 'Review.bib')
   await db.call('export', { ids: [id], path: bib })
   assert.ok(readFileSync(bib, 'utf8').includes('{' + key + ','))

@@ -9,7 +9,7 @@ export async function shell(request) {
   if (process.platform !== 'win32') throw new Error('此操作只在 Windows 桌面应用中可用')
   const agent = request.action === 'approve'
   const word = ['wordRead', 'wordApply', 'wordCopy'].includes(request.action)
-  const script = await readFile(new URL(agent ? './approval.ps1' : word ? './word.ps1' : './shell.ps1', import.meta.url), 'utf8')
+  const script = await readFile(new URL(agent ? '../../windows/approval.ps1' : word ? '../../windows/word.ps1' : '../../windows/shell.ps1', import.meta.url), 'utf8')
   const payload = JSON.stringify(request)
   if (Buffer.byteLength(payload) > (agent ? 256 * 1024 : word ? 8 * 1024 * 1024 : 256 * 1024 * 1024))
     throw new Error(agent ? '授权详情过大' : word ? 'Word 操作过大' : '系统操作过大')

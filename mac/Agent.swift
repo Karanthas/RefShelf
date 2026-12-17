@@ -267,17 +267,16 @@ final class Agent {
         let operationID = try operationID(args)
         let items = try yearItems(args)
         let grant = try active("year", ids: items.map(\.id))
-        let digest = try requestDigest(items)
+        let digest = try requestDigest(items, project: grant.project)
         try prepareAudit()
         try library.run("BEGIN IMMEDIATE")
         do {
             if let prior = try operation(operationID) {
-                guard prior["kind"] as? String == "apply", prior["digest"] as? String == digest,
-                      let raw = prior["response"] as? String,
-                      let response = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? JSON
+                let record = try yearReceipt(prior)
+                guard prior["digest"] as? String == digest, let results = record["items"] as? [JSON]
                 else { throw Problem("操作编号已用于不同内容") }
                 try library.run("COMMIT")
-                return response
+                return ["operationID":operationID, "items":results]
             }
             var results: [JSON] = []
             for item in items {
@@ -301,11 +300,13 @@ final class Agent {
                 results.append(["id": item.id, "status": "applied", "version": newVersion,
                                 "year": item.year, "source": item.source])
             }
-            let response: JSON = ["operationID": operationID, "items": results]
+            let response: JSON = ["operationID": operationID, "project": grant.project,
+                                  "client": grant.client, "items": results]
             try library.run("INSERT INTO agent_operations(operation_id,kind,digest,response,created) VALUES(?,?,?,?,?)",
                             [operationID, "apply", digest, try encode(response), Date().timeIntervalSince1970])
+            _ = try active("year", ids: items.map(\.id))
             try library.run("COMMIT")
-            return response
+            return ["operationID":operationID, "items":results]
         } catch {
             _ = try? library.run("ROLLBACK")
             throw error
@@ -314,6 +315,7 @@ final class Agent {
 
     private func undo(_ args: JSON) throws -> JSON {
         let operationID = try operationID(args)
+        _ = try yearReceipt(operation(operationID))
         let changes = try library.run("SELECT * FROM agent_changes WHERE operation_id=? ORDER BY id", [operationID])
         guard !changes.isEmpty else { throw Problem("未找到可撤销的操作") }
         let ids = try changes.map { row -> String in
@@ -339,6 +341,7 @@ final class Agent {
                                 [saved["version"] as? Int ?? version + 1, operationID, id])
                 results.append(["id": id, "status": "undone", "version": saved["version"] as? Int ?? version + 1])
             }
+            _ = try active("year", ids: ids)
             try library.run("COMMIT")
             return ["operationID": operationID, "items": results]
         } catch {
@@ -349,6 +352,7 @@ final class Agent {
 
     private func audit(_ args: JSON) throws -> JSON {
         let operationID = try operationID(args)
+        _ = try yearReceipt(operation(operationID))
         let rows = try library.run("SELECT id,before_year,after_year,before_version,after_version,source,undone,undo_version,created FROM agent_changes WHERE operation_id=? ORDER BY id", [operationID])
         let ids = rows.compactMap { $0["id"] as? String }
         _ = try active("year", ids: ids)
@@ -394,9 +398,25 @@ final class Agent {
             """)
     }
 
-    private func requestDigest(_ items: [YearItem]) throws -> String {
-        let value: [[String: Any]] = items.map { ["id": $0.id, "version": $0.version, "year": $0.year, "source": $0.source] }
+    private func requestDigest(_ items: [YearItem], project: String) throws -> String {
+        let value: JSON = ["project": project, "items": items.map(yearRequest)]
         return library.digest(try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]))
+    }
+
+    private func yearRequest(_ item: YearItem) -> JSON {
+        ["id": item.id, "version": item.version, "year": item.year, "source": item.source]
+    }
+
+    private func yearReceipt(_ row: JSON?) throws -> JSON {
+        let grant = try active("year")
+        guard let row, row["kind"] as? String == "apply", let raw = row["response"] as? String,
+              let record = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? JSON
+        else { throw Problem("操作编号不可用") }
+        guard let project = record["project"] as? String else {
+            throw Problem("旧操作记录缺少项目，请在本机核对")
+        }
+        guard project == grant.project else { throw Problem("操作编号不可用") }
+        return record
     }
 
     func encode(_ value: JSON) throws -> String {

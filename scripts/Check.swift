@@ -54,7 +54,8 @@ struct Check {
         edit["year"] = "2026"
         _ = try library.save(edit)
         do {
-            _ = try library.save(first)
+            _ = try library.save(["id": id, "hash": first["hash"]!, "version": first["version"]!,
+                                  "title": "Evidence sample"], partial: true)
             throw Problem("旧版本覆盖了修改")
         } catch let problem as Problem where problem.message.contains("已被修改") {}
 
@@ -67,7 +68,8 @@ struct Check {
               try reopened.bib([id]).contains("{\(key),") else { throw Problem("重开、原件或引用键校验失败") }
         guard let current = saved.first, let draft = (current["drafts"] as? [JSON])?.first,
               let token = draft["token"] as? String,
-              (draft["paper"] as? JSON)?["title"] as? String == "Evidence sample"
+              (draft["paper"] as? JSON)?["title"] as? String == "Evidence sample",
+              (draft["paper"] as? JSON)?["year"] as? String == "2026"
         else { throw Problem("冲突草稿没有保留") }
         try reopened.resolveDraft(current, token: token)
         var paper = try reopened.load(id)

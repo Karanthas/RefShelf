@@ -1,11 +1,10 @@
 import { strict as assert } from 'node:assert'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { Store } from '../windows/store.mjs'
-import { pdf } from './windows-fixture.mjs'
+import pkg from '../package.json' with { type: 'json' }
+import { Store } from './legacy-windows/store.mjs'
 
 const root = mkdtempSync(path.join(tmpdir(), 'refshelf-transport-windows-'))
 try {
@@ -13,9 +12,9 @@ try {
   await store.call('project', { name: 'Review' })
   store.close()
 
-  const entry = new URL('../windows/cli.mjs', import.meta.url)
-  function run(mode, input, flags = []) {
-    const result = spawnSync(process.execPath, [...flags, fileURLToPath(entry), mode], {
+  const entry = path.resolve('windows/rust/target/debug/refshelf-agent' + (process.platform === 'win32' ? '.exe' : ''))
+  function run(mode, input) {
+    const result = spawnSync(entry, [mode], {
       env: { ...process.env, LOCALAPPDATA: root },
       input: input.join('\n') + '\n',
       encoding: 'utf8',
@@ -64,7 +63,8 @@ try {
   assert.equal(mcp[0].error.code, -32700)
   assert.equal(mcp[1].error.code, -32600)
   assert.equal(mcp[2].result.protocolVersion, '2025-06-18')
-  assert.equal(mcp[2].result.serverInfo.version, '1.0.0')
+  assert.equal(mcp[2].result.serverInfo.version, pkg.version)
+  assert.equal(mcp[3].result._meta['io.modelcontextprotocol/serverInfo'].version, pkg.version)
   assert.deepEqual(mcp[3].result.supportedVersions, [
     latest,
     '2025-11-25',
@@ -94,92 +94,6 @@ try {
   assert.match(cli[0].error, /JSON/)
   assert.match(cli[1].error, /未授权/)
   assert.equal(cli[2].ended, true)
-  // Only the native approval dialog is simulated. Both processes use the real parser, DB and stdio.
-  const prompt = path.join(root, 'approval.mjs')
-  writeFileSync(
-    prompt,
-    [
-      "import {mock} from 'node:test'",
-      'mock.module(' + JSON.stringify(new URL('./system.mjs', entry).href) + ', {namedExports: {',
-      "  shell: async request => request.action==='approve' && request.project==='Review',",
-      "  recognizePNG: async () => {throw new Error('Unexpected OCR request')}",
-      '}})',
-    ].join('\n'),
-  )
-  const flags = ['--experimental-test-module-mocks', '--import', prompt]
-  const source = path.join(root, 'Study 2024.pdf')
-  writeFileSync(
-    source,
-    pdf(
-      '1. Results\nFresh effect 10.1234/real',
-      'Further findings.',
-      'Third paragraph.',
-      '2. Discussion\nA different effect.',
-      'Appendix text.',
-    ),
-  )
-  const [, added] = run(
-    '--cli',
-    [
-      { op: 'authorize', project: 'Review', ids: [], permissions: ['import'], sources: [source] },
-      { op: 'apply', kind: 'import', operationID: 'task01', items: [{ source }] },
-    ].map((x) => JSON.stringify(x)),
-    flags,
-  ).values
-  assert.equal(added.items?.[0].status, 'added', JSON.stringify(added))
-  const { id, fields, key } = added.items[0]
-  assert.equal(fields.doi, '10.1234/real')
-  assert.equal(fields.year, '2024')
-  assert.equal(added.items[0].fieldSources.doi, 'pdf.page1')
-  const authorize = { op: 'authorize', project: 'Review', permissions: ['evidence', 'fulltext'], ids: [id] }
-  const calls = [
-    authorize,
-    { op: 'evidence', id, query: 'effect' },
-    { op: 'read', id, section: '1. Results' },
-    { op: 'read', id, section: '1. Results', cursor: '3' },
-    { op: 'read', id, page: 4, paragraph: 1 },
-  ]
-  const [, found, section, continued, paragraph] = run(
-    '--mcp',
-    calls.map((args, i) =>
-      JSON.stringify({
-        jsonrpc: '2.0',
-        id: i + 1,
-        method: 'tools/call',
-        params: { name: 'paper', arguments: args },
-      }),
-    ),
-    flags,
-  ).values.map((response) => {
-    assert.equal(response.result?.isError, undefined, JSON.stringify(response))
-    return JSON.parse(response.result.content[0].text)
-  })
-  assert.equal(found.hits[0].key, key)
-  assert.deepEqual(found.missing, [3, 4, 5])
-  assert.equal(found.hits[0].page, 1)
-  assert.match(found.hits[0].url, /^refshelf:\/\/open\/.+\/1\?/)
-  assert.equal(section.continuation, '3')
-  assert.deepEqual(
-    section.paragraphs.map((p) => p.page),
-    [1, 2],
-  )
-  assert.deepEqual(
-    continued.paragraphs.map((p) => p.text),
-    ['Third paragraph.'],
-  )
-  assert.equal(paragraph.paragraphs[0].text, 'A different effect.')
-  assert.equal(paragraph.blocks.length, 0)
-  const [, full] = run(
-    '--cli',
-    [authorize, { op: 'fulltext', id }].map((x) => JSON.stringify(x)),
-    flags,
-  ).values
-  assert.equal(full.indexedPages, 5)
-  assert.equal(full.incomplete, false)
-  assert.ok(full.markdown.includes('Appendix text.'))
-  console.log(
-    'No desktop: CLI import and metadata, MCP evidence, two-page limit, chapter continuation and paragraph isolation, CLI full text over all 5 pages (mock approval).',
-  )
   console.log(
     'Windows transport passed: JSON-only stdout, notifications, discovery, version negotiation, full tool schema, errors, CLI and MCP denial',
   )

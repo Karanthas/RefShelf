@@ -4,7 +4,7 @@
 
 RefShelf is a local reference manager and PDF reader for macOS and Windows. Search your papers for a phrase, open the page where it appears, and save a note beside the passage. When you write, you can cite the same paper in Word or LaTeX.
 
-[Download RefShelf](https://github.com/Karanthas/RefShelf/releases/latest) · [v1.0.0 release notes](RELEASE_NOTES_v1.0.0.md) · [Offline installation guide](INSTALL.txt) · [中文快速指南](README.zh-CN.md)
+[Download RefShelf](https://github.com/Karanthas/RefShelf/releases/latest) · [v1.1.0 release notes](RELEASE_NOTES_v1.1.0.md) · [Offline installation guide](INSTALL.txt) · [中文快速指南](README.zh-CN.md)
 
 **The interface is in Simplified Chinese.** Look for the Chinese labels shown next to the English instructions below.
 
@@ -16,20 +16,22 @@ The first passage says “The effect did not exceed 15 percent.” Click the pag
 
 ## Install RefShelf
 
-If you’re upgrading, [back up the library](#back-up-and-restore-a-library) and quit RefShelf first. Choose one desktop download from the release assets.
+If you’re upgrading, [back up the library](#back-up-and-restore-a-library) and quit RefShelf first. Choose one desktop package. The v1.1.0 packages are local builds and have not been published to GitHub.
 
 | System | Installer | ZIP |
 | --- | --- | --- |
-| Apple Silicon, macOS 26 or later | Open `RefShelf-1.0.0-macOS-arm64.pkg`. | Extract `RefShelf-1.0.0-macOS-arm64.zip` and drag `RefShelf.app` to Applications. |
-| Windows x64 with Microsoft Edge | Run `RefShelf-1.0.0-Windows-x64.exe` for your account. | Extract all of `RefShelf-1.0.0-Windows-x64.zip`, then open `RefShelf.exe`. |
+| Apple Silicon, macOS 26 or later | Open `RefShelf-1.1.0-macOS-arm64.pkg`. | Extract `RefShelf-1.1.0-macOS-arm64.zip` and drag `RefShelf.app` to Applications. |
+| Windows x64 | Run `RefShelf-1.1.0-Windows-x64.exe` for your account. | Extract all of `RefShelf-1.1.0-Windows-x64.zip`, then open `RefShelf.exe`. |
 
 Both Mac downloads install the same app. It has an ad hoc signature and hasn’t been notarized by Apple. You’ll only need Xcode and Node.js if you [build the Mac app from source](#build-and-open-the-app).
 
 ### Windows
 
-Choose the installer if you plan to [save papers from your browser](#save-a-page-from-chrome-or-edge) or follow links from your notes. It registers the `refshelf://` link handler. Both Windows downloads include Node.js and use Edge in a separate window.
+The native Windows build uses Rust x64 and the Evergreen WebView2 Runtime. The installer uses `%LOCALAPPDATA%\Programs\RefShelf Native`, so the previous Windows app can remain installed separately. It reuses the library and preferences under `%LOCALAPPDATA%\RefShelf`.
 
-The Windows installer is unsigned. Tests on macOS covered the library, the interface in Chromium, and the CLI and MCP server with simulated approval dialogs. Installation, native PDF rendering, system dialogs, link handling, OCR, translation and Word integration still need testing on Windows.
+Before installing, back up the library, preferences, managed project bibliographies and Word manuscripts, then quit both the previous app and every RefShelf Agent process. PDFium renders PDFs. Tesseract ships with English and Simplified Chinese recognition data. Translation uses the local WebView2 Translator when available, with an optional Argos adapter described in [the Windows native notes](windows/rust/README.md).
+
+The native Windows artifacts have not been published online or verified on Windows hardware. The unsigned installer, native rendering, system dialogs, link handling, OCR, translation and Word integration still require Windows testing.
 
 ## Create a project and import PDFs
 
@@ -53,9 +55,9 @@ For a password-protected PDF, save an unlocked copy and click 重新选择 (Choo
 
 ## Add papers without a PDF
 
-Open the arrow menu beside **PDF**. Choose **BibTeX / RIS 文件** for a `.bib`, `.bibtex` or `.ris` file. To paste identifiers, choose **粘贴 DOI / arXiv / PMID**. You can mix all three types in one batch, one per line.
+Open the arrow menu beside **PDF**. Choose **BibTeX / RIS** for a `.bib`, `.bibtex` or `.ris` file. To paste identifiers, choose **DOI / arXiv / PMID**. You can mix all three types in one batch, one per line.
 
-RefShelf reads bibliography files locally. When you click 开始查询 (Look up), it sends DOIs to Crossref, arXiv IDs to arXiv and PMIDs to PubMed. Click 稍后 (Later) to pause after the current request. Pending items stay under 待核对 (Review) when you quit. You can edit and retry one failed lookup at a time.
+RefShelf reads bibliography files locally. When you click 开始查询 (Look up), it sends DOIs to Crossref, arXiv IDs to arXiv and PMIDs to PubMed. Close the panel to pause after the current request. Pending items stay under 待核对 (Review) when you quit. You can edit and retry one failed lookup at a time.
 
 Check the destination project and select the papers you want. Click 确认收录 (Add to library). You can cite a record immediately. When you have the PDF, open the record’s details and choose 选择本地 PDF (Choose local PDF). Your citation key stays the same.
 
@@ -97,7 +99,7 @@ Select text and choose 高亮 (Highlight) or 笔记 (Note). If the quotation run
 
 ### Collect passages from several papers
 
-In a project, click the note icon beside the list and cover controls. You can also open 批注与笔记 in the sidebar and filter by project. Search the original text, your translation or your comments.
+In a project, click the note icon beside the project name. You can also open 批注与笔记 in the sidebar and filter by project. Search the original text, your translation or your comments.
 
 Click a passage or page number to see the source. The chain icon copies a `refshelf://` link that opens the matching PDF version in the current library. When you copy excerpts as Markdown, each part of a quotation that spans two pages gets its own link.
 
@@ -105,13 +107,13 @@ To cite the selected passages, choose 引用键 (Citation keys) or `\cite`. You 
 
 ### Scanned pages
 
-RefShelf uses Apple Vision on Mac and Windows OCR with the installed recognition languages on Windows. The sidebar shows how many pages are ready. You can pause indexing there or retry failed pages.
+RefShelf uses Apple Vision on Mac and bundled Tesseract English and Simplified Chinese data on Windows. The sidebar shows how many pages are ready. You can pause indexing there or retry failed pages.
 
 Choose 框选识别 (Recognize region) and drag a rectangle around the text. On scanned pages, open OCR 校对 (Review OCR) to correct a transcription. Orange underlines flag words worth checking. Corrections survive reindexing and leave the PDF untouched. Check the reading order against the original before quoting a page with multiple columns.
 
 ### English to Simplified Chinese
 
-Select an English passage and click 翻译 (Translate). Turn on 选中即译 to translate each new selection automatically. RefShelf passes the selected text to Apple’s Translation framework on Mac or [Edge’s local Translator API](https://learn.microsoft.com/en-us/microsoft-edge/web-ai/translator-api) on Windows. The system may ask to download a language pack. If the model is unavailable, the selection stays on your device.
+Select an English passage and click 翻译 (Translate). Turn on 选中即译 to translate each new selection automatically. RefShelf uses Apple’s Translation framework on Mac. On Windows it uses the local WebView2 Translator when available, with an optional local Argos adapter. If no local model is available, the selection stays on your device.
 
 Edit, copy or save the translation. Only saved translations appear beside the original text in your notes. Offline translation on Mac still needs verification with the language pack installed.
 
@@ -133,10 +135,12 @@ Select a project and click the **book icon** beside the project notes button. Ch
 | --- | --- |
 | Save the entire project once, even during a search | 单次导出 (One-time export) |
 | Keep a local file current | 自动更新 (Automatic updates), then 开启 (Enable). Pick a new `.bib` file outside the library. |
-| Keep a file you edited by hand and resume updates elsewhere | 更换 (Change) and choose a new file. |
+| Keep a file you edited by hand and resume updates elsewhere | 换新文件 (Choose a new file). |
 | Stop updates and keep the file | 停用 (Disable) |
 
 You can link one file per format to each project. A green dot marks an active link. An amber dot means the file needs attention. If you edit the file outside RefShelf, automatic writes pause.
+
+If a merge would remove a citation key from a linked file, RefShelf pauses updates and keeps the last file intact. Use the old-to-new key mapping in the panel to update your manuscript, then choose 换新文件. New exports include one entry per merged paper.
 
 Correcting a record, changing project membership or moving a paper to the trash updates the file. Removing the last paper empties the generated bibliography. RefShelf checks the file again when the app opens or regains focus, so changes made while it was closed appear on the next check.
 
@@ -212,11 +216,11 @@ If you built RefShelf from source, use the path relative to the project root.
 
 ### Windows CLI and MCP
 
-For a default Windows installation, use PowerShell. If you extracted the ZIP, set `$root` to the folder containing `RefShelf.exe`.
+For a default native Windows installation, use PowerShell. If you extracted the ZIP, set `$root` to the folder containing `RefShelf.exe`.
 
 ```powershell
-$root = Join-Path $env:LOCALAPPDATA 'Programs\RefShelf'
-& "$root\node.exe" "$root\windows\cli.mjs" --cli
+$root = Join-Path $env:LOCALAPPDATA 'Programs\RefShelf Native'
+& "$root\refshelf-agent.exe" --cli
 ```
 
 ### Read a paper from the CLI
@@ -251,7 +255,7 @@ Configure a local stdio server in your client. Use absolute paths and pass each 
 | System | Command | Arguments, in order |
 | --- | --- | --- |
 | Mac | `/Applications/RefShelf.app/Contents/MacOS/RefShelf` | `--mcp` |
-| Windows | Full path to the bundled `node.exe` | Full path to `windows\cli.mjs`, then `--mcp` |
+| Windows | Absolute path to `refshelf-agent.exe` | `--mcp` |
 
 ### What an approval allows
 
@@ -293,7 +297,7 @@ Retrying the same `apply` request with the same `operationID` returns the origin
 
 ## Development
 
-Both apps use [Glisse](https://github.com/0kzh/glisse), React and PDF.js. On Mac, a Swift host loads the interface in a WKWebView. On Windows, the bundled Node.js runtime serves it to an Edge window over a local loopback connection.
+Both apps use [Glisse](https://github.com/0kzh/glisse), React and PDF.js. On Mac, a Swift host loads the interface in a WKWebView. The native Windows host is a Rust x64 executable using the Evergreen WebView2 Runtime, PDFium and Tesseract.
 
 ### Build and open the app
 
@@ -309,9 +313,15 @@ open "build/RefShelf.app"
 
 Run `npm run release` to create the Mac installer and ZIP. The [packaging script](scripts/release.sh) compares the installed payload with the app in the ZIP.
 
-### Build the Windows app on macOS
+The revised app rebuilds older text indexes in the background on first use. Search results may be incomplete until indexing finishes. If OCR fails on a page that also has selectable text, the reader keeps the text and offers a retry.
 
-Use Node.js 24 and add the NSIS 3 compiler (`makensis`) to `PATH`. Keep the optional PDF.js dependencies installed.
+### Preview the Windows WebView2 window
+
+On Windows with the Rust x64 toolchain and Evergreen WebView2 Runtime installed, run `npm ci` and then `npm run preview:windows -- --library-copy "C:\Backups\RefShelf"`. The [preview](windows/rust/README.md) restores a backup into a temporary library and discards local changes on exit.
+
+### Build the native Windows app
+
+Use Windows x64 with the MSVC toolchain, Node.js 24, 7-Zip, Bash and NSIS, or cross-compile on macOS with LLVM-MinGW. Keep the optional PDF.js dependencies installed.
 
 ```sh
 npm ci --ignore-scripts
@@ -319,14 +329,14 @@ npm run check:windows
 npm run release:windows
 ```
 
-The [Windows packaging script](scripts/windows-release.sh) checks the Windows runtime against its SHA-256 digest and the native canvas binary against the SHA-512 digest in the lockfile. These commands run on macOS. They don’t launch the Windows executables.
+The [Windows packaging script](scripts/windows-release.mjs) produces the native installer and ZIP. `npm run check:windows` runs the core Rust tests and the frontend bridge checks. Cross-builds do not launch or verify the Windows executables.
 
-| Target | Output directory for v1.0.0 |
+| Target | Output directory for v1.1.0 |
 | --- | --- |
-| macOS | `build/release/v1.0.0/` |
-| Windows | `build/release/v1.0.0-windows/` |
+| macOS | `build/release/v1.1.0/` |
+| Windows native | `build/release/v1.1.0-windows-native/` |
 
-Each directory contains the installer, app ZIP, connector ZIP, `INSTALL.txt` and `SHA256SUMS.txt`. Both scripts stop if the output directory already exists. Neither script publishes to GitHub.
+The previous Windows package is retained separately. The native directory contains the v1.1.0 installer, app ZIP, connector ZIP, `INSTALL.txt` and `SHA256SUMS.txt`. Existing output is preserved, and the script does not publish to GitHub.
 
 <details>
 <summary>Choose a check for your change</summary>
@@ -340,7 +350,7 @@ Each directory contains the installer, app ZIP, connector ZIP, `INSTALL.txt` and
 | `npm run check:bib` | Project file updates, external edits, missing files and changes of destination |
 | `npm run check:word` | Citation groups and styles without Office |
 | `npm run check -- word` | With desktop Word running on Mac, insert and refresh citations, reopen a temporary manuscript and verify that making a submission copy leaves the original unchanged |
-| `npm run check:windows` | Windows library and recovery, imports, bibliography exports, permissions, undo and indexing across CLI and MCP processes with the reader closed |
+| `npm run check:windows` | Core native Rust tests and the frontend bridge |
 
 </details>
 
@@ -349,11 +359,9 @@ Each directory contains the installer, app ZIP, connector ZIP, `INSTALL.txt` and
 
 | Files | Responsibility |
 | --- | --- |
-| [windows/host.mjs](windows/host.mjs) and [windows/shell.ps1](windows/shell.ps1) | Edge window, local session, file pickers and Windows OCR |
-| [windows/references.mjs](windows/references.mjs) and [windows/lookup.mjs](windows/lookup.mjs) | Bibliography parsing, identifier lookup, web previews and PDF download checks |
-| [windows/cli.mjs](windows/cli.mjs) and [windows/agent.mjs](windows/agent.mjs) | CLI and MCP, project permissions, operation history and undo |
-| [windows/pdf.ts](windows/pdf.ts) and [windows/indexer.mjs](windows/indexer.mjs) | Shared extraction of metadata, bookmarks and text, with on-demand indexing for CLI and MCP |
-| [windows/store.mjs](windows/store.mjs) and [web/WindowsImport.ts](web/WindowsImport.ts) | Windows library, PDF indexing, full-text search and verified backups |
+| [windows/rust/src/](windows/rust/src/) | Native window, library, indexing, CLI and MCP |
+| [windows/bridge.js](windows/bridge.js), [windows/metadata.js](windows/metadata.js) and [windows/parse-bib.js](windows/parse-bib.js) | WebView bridge, bibliography parsing and metadata responses |
+| [windows/pdf.ts](windows/pdf.ts) | PDFium-facing page extraction helpers |
 | [web/Bibliography.tsx](web/Bibliography.tsx), [mac/ProjectBib.swift](mac/ProjectBib.swift) and [windows/project-bib.mjs](windows/project-bib.mjs) | Project files, local preferences, conflict checks and replacement |
 | [web/word/](web/word/), [mac/Word.swift](mac/Word.swift), [mac/Word.applescript](mac/Word.applescript) and [windows/word.ps1](windows/word.ps1) | Citation groups, built-in CSL styles and Word document operations |
 | [mac/App.swift](mac/App.swift) and [web/native.ts](web/native.ts) | Window, file dialogs, and messages between Swift and the web view |

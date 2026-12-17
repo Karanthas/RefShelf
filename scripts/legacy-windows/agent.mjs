@@ -248,13 +248,17 @@ export class WindowsAgent {
       problem('收录文件不可用')
     return { bytes, hash: createHash('sha256').update(bytes).digest('hex') }
   }
-  #active(permission, ids = []) {
-    const grant = this.grant
-    if (!grant) problem('Agent 请求尚未授权', 'UNAUTHORIZED')
+  #checkSession(grant) {
+    if (grant !== this.grant) problem('Agent 授权已变化', 'EXPIRED')
     if (grant.expires <= this.now() || !this.sessionActive(grant.session)) {
       this.revoke()
       problem('Agent 授权已过期或已撤销', 'EXPIRED')
     }
+  }
+  #active(permission, ids = []) {
+    const grant = this.grant
+    if (!grant) problem('Agent 请求尚未授权', 'UNAUTHORIZED')
+    this.#checkSession(grant)
     const members = this.#members(grant.project)
     if (grant.ids.some((id) => !members.has(id))) {
       this.revoke()
@@ -411,7 +415,7 @@ export class WindowsAgent {
     for (let page = first; page <= last; page++)
       rows.get(page) === 'done'
         ? indexedPages++
-        : rows.get(page) === 'error'
+        : ['partial', 'error'].includes(rows.get(page))
           ? unavailable.push(page)
           : missing.push(page)
     return { indexedPages, missing, unavailable, incomplete: !!(missing.length || unavailable.length) }
@@ -599,7 +603,8 @@ export class WindowsAgent {
       }
     }
     if (!section) {
-      const rows = await this.store.call('search', { id, query })
+      const search = await this.store.call('search', { id, query, details: true })
+      const rows = search.items
       this.#active('evidence', [id])
       const hits = rows.slice(0, 20).map((row) => {
         const data = document.pages.find((p) => p.page === row.page)
@@ -620,6 +625,7 @@ export class WindowsAgent {
         hits,
         section: [],
         ...coverage,
+        truncated: search.truncated || rows.length > 20,
         state: hits.length ? 'ready' : emptyState(coverage),
       }
     }
@@ -631,16 +637,18 @@ export class WindowsAgent {
       for (const item of paragraphs(data)) {
         if (!fold(item.text).includes(needle)) continue
         hits.push({ ...item, box: item.boxes?.[0], ocr: data.ocr })
-        if (hits.length === 20) break
+        if (hits.length === 21) break
       }
-      if (hits.length === 20) break
+      if (hits.length === 21) break
     }
+    const truncated = hits.length > 20
     return {
       ...base,
       query,
-      hits,
+      hits: hits.slice(0, 20),
       section: section?.path ?? [],
       ...scoped,
+      truncated,
       state: hits.length ? 'ready' : emptyState(scoped),
     }
   }
@@ -743,6 +751,7 @@ export class WindowsAgent {
     const created = []
     if (atomic) this.store.db.exec('BEGIN IMMEDIATE')
     try {
+      if (atomic) this.#active(kind)
       let results
       if (kind === 'year') results = await this.#years(items, apply, operationID, grant)
       else if (kind === 'import') results = await this.#imports(items, apply, grant, created)
@@ -768,6 +777,7 @@ export class WindowsAgent {
             }),
             this.now() / 1000,
           )
+      this.#checkSession(grant)
       if (atomic) this.store.db.exec('COMMIT')
       return response
     } catch (error) {
@@ -804,7 +814,7 @@ export class WindowsAgent {
         results.push({ id, status: 'ready', version, year, source })
         continue
       }
-      const saved = await this.store.call('save', { paper: { ...paper, year } })
+      const saved = await this.store.call('save', { paper: { ...paper, year } }, 'agent:' + grant.client)
       this.store.db
         .prepare(
           'INSERT INTO agent_changes(operation_id,id,before_year,after_year,before_version,after_version,source,client,undone,created) VALUES(?,?,?,?,?,?,?,?,0,?)',
@@ -898,6 +908,7 @@ export class WindowsAgent {
     const used = new Set(),
       results = []
     for (const item of items) {
+      this.#checkSession(grant)
       const source = identifier(item.source),
         target = identifier(item.target),
         tv = Number(item.targetVersion),
@@ -963,8 +974,10 @@ export class WindowsAgent {
       if (apply) {
         let changed = { ...primary }
         for (const field of fields) if (field.action === 'fill') changed[field.field] = field.source
-        const savedTarget = await this.store.call('save', { paper: changed }),
-          savedSource = await this.store.call('save', { paper: original })
+        const actor = 'agent:' + grant.client,
+          savedTarget = await this.store.call('save', { paper: changed }, actor)
+        this.#checkSession(grant)
+        const savedSource = await this.store.call('save', { paper: original }, actor)
         this.store.db
           .prepare(
             'INSERT INTO paper_merges(source_id,target_id,source_key,target_key,operation_id) VALUES(?,?,?,?,?)',
@@ -1019,16 +1032,18 @@ export class WindowsAgent {
     const atomic = undo
     if (atomic) this.store.db.exec('BEGIN IMMEDIATE')
     try {
+      if (atomic) this.#active(kind)
       const output = []
       const reversed = record.reversed ?? {}
       for (const item of record.items) {
+        this.#checkSession(grant)
         const result = { ...item }
         const key = kind === 'year' ? item.id : item.source
         if (reversed[key]) result.undo = reversed[key]
         if (undo && reversed[key]) result.status = 'already-undone'
         else if (undo) {
           result.status = await this.#reverse(kind, item, operationID, grant)
-          if (result.status === 'undone') reversed[key] = { at: this.now() / 1000 }
+          if (result.status === 'undone') reversed[key] = { at: this.now() / 1000, client: grant.client }
         }
         output.push(result)
       }
@@ -1038,6 +1053,7 @@ export class WindowsAgent {
           .prepare('UPDATE agent_operations SET response=? WHERE operation_id=?')
           .run(JSON.stringify(record), operationID)
       }
+      this.#checkSession(grant)
       if (atomic) this.store.db.exec('COMMIT')
       return {
         operationID,
@@ -1064,7 +1080,11 @@ export class WindowsAgent {
       if (change.undone) return 'already-undone'
       const paper = this.#paper(item.id)
       if (paper.version !== change.after_version || paper.year !== change.after_year) return 'conflict'
-      const saved = await this.store.call('save', { paper: { ...paper, year: change.before_year } })
+      const saved = await this.store.call(
+        'save',
+        { paper: { ...paper, year: change.before_year } },
+        'agent:' + grant.client,
+      )
       this.store.db
         .prepare('UPDATE agent_changes SET undone=1,undo_version=? WHERE operation_id=? AND id=?')
         .run(saved.version, operationID, item.id)
@@ -1078,7 +1098,7 @@ export class WindowsAgent {
       if (row.trashed) return row.version === item.version + 1 ? 'already-undone' : 'conflict'
       const paper = this.#paper(item.id)
       if (paper.version !== item.version) return 'conflict'
-      await this.store.call('save', { paper: { ...paper, trashed: true } })
+      await this.store.call('save', { paper: { ...paper, trashed: true } }, 'agent:' + grant.client)
       return 'undone'
     }
     if (kind === 'merge' && item.status === 'merged') {
@@ -1094,8 +1114,10 @@ export class WindowsAgent {
       for (const field of item.fields)
         if (field.action === 'fill' && !field.before && restored[field.field] === field.source)
           restored[field.field] = ''
-      await this.store.call('save', { paper: restored })
-      await this.store.call('save', { paper: source })
+      const actor = 'agent:' + grant.client
+      await this.store.call('save', { paper: restored }, actor)
+      this.#checkSession(grant)
+      await this.store.call('save', { paper: source }, actor)
       return 'undone'
     }
     return 'skipped'

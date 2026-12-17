@@ -119,6 +119,13 @@ export async function readWord(papers: Paper[]): Promise<WordDoc> {
       if (paper && !paper.mergedInto) entry.paper = source(paper)
       else missing.add(entry.paper.id)
     }
+    const distinct = new Set<string>()
+    payload.entries = payload.entries.filter(({ paper, locator, prefix, suffix }) => {
+      const key = JSON.stringify([paper.id, locator, prefix, suffix])
+      if (distinct.has(key)) return false
+      distinct.add(key)
+      return true
+    })
     groups.push({ ...field, ...payload })
     if (
       (cursor > field.start && cursor < field.end) ||

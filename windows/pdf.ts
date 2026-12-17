@@ -209,6 +209,7 @@ export async function extractPage(
         )
         .catch(() => false))
     let ocr = false
+    let error: string | undefined
     if (!blocks.length || hasImages || text.includes('�')) {
       try {
         const recognized = await recognize(page)
@@ -217,11 +218,12 @@ export async function extractPage(
           blocks.push(line)
           ocr = true
         }
-      } catch (error) {
-        if (!blocks.length) throw error
+      } catch (caught) {
+        if (!blocks.length) throw caught
+        error = (caught instanceof Error ? caught.message : String(caught)) || 'OCR 未完成'
       }
     }
-    return { ocr, blocks: readingOrder(blocks) }
+    return { ocr, blocks: readingOrder(blocks), ...(error ? { error } : {}) }
   } finally {
     page.cleanup()
   }

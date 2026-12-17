@@ -19,7 +19,7 @@ elif [[ "${1:-}" == import ]]; then
 elif [[ "${1:-}" == agent ]]; then
   sources=("${agent_sources[@]}" scripts/AgentCheck.swift)
 elif [[ "${1:-}" == layout ]]; then
-  sources=(mac/Index.swift scripts/LayoutCheck.swift)
+  sources=(mac/Index.swift mac/Evidence.swift scripts/LayoutCheck.swift)
 fi
 swiftc "${flags[@]}" -target "$(uname -m)-apple-macos26.0" -module-cache-path build/cache mac/Library.swift mac/ReferenceStore.swift mac/Import.swift mac/Lookup.swift "${sources[@]}" -o "$work/check"
 "$work/check" "$input"

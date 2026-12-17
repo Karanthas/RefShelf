@@ -1,0 +1,30 @@
+[package]
+name = "refshelf"
+version = "1.1.0"
+edition = "2024"
+publish = false
+default-run = "RefShelf"
+
+[[bin]]
+name = "RefShelf"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+tempfile = "3"
+pdfium-render = { version = "=0.9.7", default-features = false, features = ["thread_safe", "pdfium_latest", "image_025"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+base64 = "0.22"
+regex = "1"
+rusqlite = { version = "0.37", features = ["bundled", "backup", "functions"] }
+serde_json = "1"
+sha2 = "0.10"
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-webview = { version = "0.101", features = ["system"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp"] }
+
+[profile.release]
+strip = true

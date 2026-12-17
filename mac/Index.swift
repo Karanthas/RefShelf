@@ -3,7 +3,8 @@ import Foundation
 import PDFKit
 import Vision
 
-let indexVersion = 3
+// v3 did not distinguish a mixed page with failed OCR from a fully indexed page.
+let indexVersion = 4
 
 private struct WordBox {
     let text: String
@@ -347,7 +348,7 @@ private func hasPendingPage(_ lib: Library) throws -> Bool {
     let rows = try lib.run("""
         SELECT 1 FROM papers p WHERE p.trashed=0 AND p.pages>0 AND
           (SELECT COUNT(*) FROM index_pages i WHERE i.id=p.id AND i.hash=p.hash
-             AND i.version=? AND i.status IN ('done','error')) < p.pages
+             AND i.version=? AND i.status IN ('done','partial','error')) < p.pages
         LIMIT 1
         """, [indexVersion])
     return !rows.isEmpty
@@ -373,7 +374,7 @@ func indexNext(_ lib: Library, preferredID: String?, preferredPage: Int?, onlyID
         WITH RECURSIVE candidate(id,hash,pages) AS (
             SELECT p.id,p.hash,p.pages FROM papers p
             WHERE p.trashed=0 AND p.pages>0 AND (SELECT COUNT(*) FROM index_pages i
-              WHERE i.id=p.id AND i.hash=p.hash AND i.version=? AND i.status IN ('done','error')) < p.pages
+              WHERE i.id=p.id AND i.hash=p.hash AND i.version=? AND i.status IN ('done','partial','error')) < p.pages
             \(onlyID == nil ? "" : "AND p.id = ?")
             ORDER BY \(paperPreference) p.created,p.id LIMIT 1
         ), numbers(page) AS (
@@ -393,8 +394,13 @@ func indexNext(_ lib: Library, preferredID: String?, preferredPage: Int?, onlyID
         let native = pdfBlocks(page)
         let attemptedOCR = shouldOCR(page, native)
         let recognized: [IndexBlock]
+        var partialError: String?
         do { recognized = attemptedOCR ? try ocrBlocks(page) : [] }
-        catch { if native.isEmpty { throw error }; recognized = [] }
+        catch {
+            if native.isEmpty { throw error }
+            recognized = []
+            partialError = error.localizedDescription
+        }
         let extracted = recognized.isEmpty ? native : merge(native: native, ocr: recognized)
         // Lock only the short database replacement, after PDF/Vision work. This makes
         // correction ordinals and their replacement one atomic snapshot across processes.
@@ -416,10 +422,11 @@ func indexNext(_ lib: Library, preferredID: String?, preferredPage: Int?, onlyID
             try lib.run("DELETE FROM index_corrections WHERE id=? AND page=?", [id, pageNumber])
             try lib.run("""
                 INSERT INTO index_pages(id,page,hash,version,status,ocr,error,updated)
-                VALUES(?,?,?,?,'done',?,NULL,?)
+                VALUES(?,?,?,?,?,?,?,?)
                 ON CONFLICT(id,page) DO UPDATE SET hash=excluded.hash,version=excluded.version,
-                  status='done',ocr=excluded.ocr,error=NULL,updated=excluded.updated
-                """, [id, pageNumber, hash, indexVersion, usedOCR ? 1 : 0, Date().timeIntervalSince1970])
+                  status=excluded.status,ocr=excluded.ocr,error=excluded.error,updated=excluded.updated
+                """, [id, pageNumber, hash, indexVersion, partialError == nil ? "done" : "partial",
+                      usedOCR ? 1 : 0, (partialError as Any?) ?? NSNull(), Date().timeIntervalSince1970])
             for (ordinal, block) in blocks.enumerated() {
                 let text = block.correction ?? block.text
                 try lib.run("INSERT INTO index_blocks(id,page,ordinal,text,search,raw_text,x,y,w,h,confidence,words,ocr) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -448,7 +455,8 @@ func indexNext(_ lib: Library, preferredID: String?, preferredPage: Int?, onlyID
     return try hasPendingPage(lib)
 }
 
-func searchIndex(_ lib: Library, query: String, id scopedID: String? = nil) throws -> [JSON] {
+func searchIndex(_ lib: Library, query: String, id scopedID: String? = nil, project: String? = nil,
+                 pages pageRange: ClosedRange<Int>? = nil, limit: Int? = nil) throws -> [JSON] {
     try prepareIndex(lib)
     let needle = searchable(query.trimmingCharacters(in: .whitespacesAndNewlines))
     guard !needle.isEmpty, needle.utf8.count <= 512 else { return [] }
@@ -466,10 +474,19 @@ func searchIndex(_ lib: Library, query: String, id scopedID: String? = nil) thro
         scope = "AND p.id=?"
         args.append(scopedID)
     }
+    if let project, !project.isEmpty {
+        scope += " AND EXISTS(SELECT 1 FROM json_each(p.data,'$.projects') WHERE value=?)"
+        args.append(project)
+    }
+    if let pageRange {
+        scope += " AND CAST(f.page AS INTEGER) BETWEEN ? AND ?"
+        args.append(pageRange.lowerBound)
+        args.append(pageRange.upperBound)
+    }
     let pages = try lib.run("""
         SELECT f.id,CAST(f.page AS INTEGER) AS page,p.hash
         FROM index_fts f
-        JOIN index_pages i ON i.id=f.id AND i.page=CAST(f.page AS INTEGER) AND i.status='done'
+        JOIN index_pages i ON i.id=f.id AND i.page=CAST(f.page AS INTEGER) AND i.status IN ('done','partial')
         JOIN papers p ON p.id=f.id AND p.hash=i.hash AND p.trashed=0
         WHERE i.version=\(indexVersion) AND \(match) \(scope)
         ORDER BY f.id,CAST(f.page AS INTEGER)
@@ -510,7 +527,7 @@ func searchIndex(_ lib: Library, query: String, id scopedID: String? = nil) thro
                 hit["box"] = focusedBox(needle, words: decodedWords(line["words"]), fallback: [x,y,w,h])
             }
             hits.append(hit)
-            if hits.count == (scopedID == nil ? 100 : 500) { return hits }
+            if hits.count == (limit ?? (scopedID == nil ? 100 : 500)) { return hits }
             if scopedID == nil { seen.insert(id); break }
         }
     }
@@ -522,7 +539,8 @@ func indexedPage(_ lib: Library, id: String, page: Int) throws -> JSON {
     guard page > 0, let paper = try lib.run("SELECT hash,pages FROM papers WHERE id=? AND trashed=0", [id]).first,
           let hash = paper["hash"] as? String, let pages = paper["pages"] as? Int, page <= pages else { throw Problem("未找到这一页") }
     let state = try lib.run("SELECT hash,status,ocr,error FROM index_pages WHERE id=? AND page=? AND version=?", [id, page, indexVersion]).first
-    guard let state, state["hash"] as? String == hash, state["status"] as? String == "done" else {
+    guard let state, state["hash"] as? String == hash,
+          ["done", "partial"].contains(state["status"] as? String ?? "") else {
         var result: JSON = ["ocr": false, "blocks": [], "pending": true]
         if let state, state["hash"] as? String == hash, state["status"] as? String == "error" { result["error"] = state["error"] }
         return result
@@ -543,7 +561,12 @@ func indexedPage(_ lib: Library, id: String, page: Int) throws -> JSON {
                 "corrected": row["corrected"] as? Int == 1, "words": words,
                 "ocr": row["ocr"] as? Int == 1]
     }
-    return ["ocr": state["ocr"] as? Int == 1, "blocks": blocks]
+    var result: JSON = ["ocr": state["ocr"] as? Int == 1, "blocks": blocks]
+    if state["status"] as? String == "partial" {
+        result["partial"] = true
+        result["error"] = state["error"] as? String ?? "OCR 未完成"
+    }
+    return result
 }
 
 func blockKind(_ text: String) -> String {
@@ -599,18 +622,26 @@ func structuredText(_ lib: Library, id: String) throws -> JSON {
     }
     var outputPages: [JSON] = []
     var missing: [Int] = []
+    var unavailable: [Int] = []
     var markdown: [String] = ["# " + key, "SHA-256 `\(hash)`"]
     for pageNumber in 1...pages {
         let indexed = try indexedPage(lib, id: id, page: pageNumber)
         guard indexed["pending"] as? Bool != true, let blocks = indexed["blocks"] as? [JSON] else {
-            missing.append(pageNumber)
+            if indexed["error"] != nil { unavailable.append(pageNumber) }
+            else { missing.append(pageNumber) }
             markdown.append("## Page \(pageNumber) · 未识别")
             continue
         }
         let elements = structuredElements(blocks)
-        outputPages.append(["page": pageNumber, "ocr": indexed["ocr"] as? Bool ?? false,
-                            "blocks": blocks, "elements": elements])
-        markdown.append("## Page \(pageNumber)")
+        var outputPage: JSON = ["page": pageNumber, "ocr": indexed["ocr"] as? Bool ?? false,
+                                "blocks": blocks, "elements": elements]
+        if indexed["partial"] as? Bool == true {
+            unavailable.append(pageNumber)
+            outputPage["partial"] = true
+            outputPage["error"] = indexed["error"]
+        }
+        outputPages.append(outputPage)
+        markdown.append("## Page \(pageNumber)" + (indexed["partial"] as? Bool == true ? " · OCR 未完成" : ""))
         for element in elements {
             guard let kind = element["kind"] as? String, let text = element["text"] as? String else { continue }
             switch kind {
@@ -621,7 +652,9 @@ func structuredText(_ lib: Library, id: String) throws -> JSON {
         }
     }
     return ["id": id, "key": key, "hash": hash, "parser": indexVersion,
-            "markdown": markdown.joined(separator: "\n\n"), "pages": outputPages, "missing": missing]
+            "markdown": markdown.joined(separator: "\n\n"), "pages": outputPages, "missing": missing,
+            "unavailable": unavailable, "incomplete": !missing.isEmpty || !unavailable.isEmpty,
+            "state": !missing.isEmpty ? "unrecognized" : (!unavailable.isEmpty ? "unavailable" : "ready")]
 }
 
 func correctIndex(_ lib: Library, id: String, page: Int, index: Int, text: String) throws {
@@ -656,12 +689,12 @@ func indexProgress(_ lib: Library) throws -> JSON {
     var done = 0, failed = 0
     for row in rows {
         if row["status"] as? String == "done" { done = row["value"] as? Int ?? 0 }
-        if row["status"] as? String == "error" { failed = row["value"] as? Int ?? 0 }
+        if ["partial", "error"].contains(row["status"] as? String ?? "") { failed += row["value"] as? Int ?? 0 }
     }
     return ["done": done, "total": total, "failed": failed]
 }
 
 func retryIndex(_ lib: Library) throws {
     try prepareIndex(lib)
-    try lib.run("UPDATE index_pages SET status='pending',error=NULL,updated=? WHERE status='error'", [Date().timeIntervalSince1970])
+    try lib.run("UPDATE index_pages SET status='pending',error=NULL,updated=? WHERE status IN ('partial','error')", [Date().timeIntervalSince1970])
 }
