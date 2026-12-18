@@ -90,7 +90,13 @@ pub fn stage(
                 "referenceID".into(),
                 json!(format!("{:x}", Sha256::digest(fingerprint.as_bytes()))),
             );
-            let preview = preview(Value::Object(row), &mut catalog)?;
+            let preview = preview(Value::Object(row), &catalog)?;
+            if !preview["duplicate"].is_string()
+                && !preview["error"].is_string()
+                && preview["pending"] != true
+            {
+                catalog.include(&preview);
+            }
             save_preview(store, &preview, web)?;
             output.push(preview);
         }
@@ -196,7 +202,7 @@ fn project_exists(store: &Store, project: &str) -> Result<()> {
     Ok(())
 }
 
-fn preview(mut row: Value, catalog: &mut Catalog) -> Result<Value> {
+fn preview(mut row: Value, catalog: &Catalog) -> Result<Value> {
     if row["error"].is_string() || row["pending"].as_bool() == Some(true) {
         return Ok(row);
     }
@@ -233,6 +239,10 @@ fn preview(mut row: Value, catalog: &mut Catalog) -> Result<Value> {
         }
         row["differences"] = json!(differences);
         return Ok(row);
+    }
+    if let Some(other) = catalog.related(&row) {
+        row["related"] = other["title"].clone();
+        row["relatedID"] = other["id"].clone();
     }
     let author = text(row.as_object().unwrap(), "authors")
         .split(';')
@@ -282,7 +292,6 @@ fn preview(mut row: Value, catalog: &mut Catalog) -> Result<Value> {
     }
     row["key"] = json!(key);
     row["keyConflict"] = json!(!original.is_empty() && key != original);
-    catalog.include(&row);
     Ok(row)
 }
 
@@ -292,11 +301,20 @@ fn commit(store: &Store, args: &Value) -> Result<Value> {
     let mut added = 0;
     let mut duplicates = 0;
     let mut errors = Vec::new();
+    let mut ids = Vec::new();
+    let mut new_ids = Vec::new();
     store.db.execute_batch("BEGIN IMMEDIATE")?;
     let result = (|| {
+        let mut catalog = Catalog::new(store)?;
+        let mut selected = Vec::new();
         for choice in items {
+            let row = queued(store, value(&choice, "token")?)?;
+            selected.push((choice, row));
+        }
+        // A duplicate can be checked before its source in the preview.
+        selected.sort_by_key(|(_, row)| row["duplicate"].is_string());
+        for (choice, row) in selected {
             let token = value(&choice, "token")?;
-            let row = queued(store, token)?;
             let destination = args
                 .get("project")
                 .and_then(Value::as_str)
@@ -314,12 +332,34 @@ fn commit(store: &Store, args: &Value) -> Result<Value> {
                 errors.push(failed);
                 continue;
             }
-            if let Some(id) = row["duplicate"].as_str() {
-                let current = store.paper(id)?;
-                if current["version"] != row["expectedVersion"] {
-                    errors.push(row);
-                    continue;
+            let matched = catalog.duplicate(&row);
+            let duplicate = matched.as_ref().and_then(|r| r["id"].as_str());
+            let key = value(&row, "key")?;
+            if duplicate != row["duplicate"].as_str()
+                || matched.is_some_and(|p| {
+                    !ids.contains(&p["id"]) && p["version"] != row["expectedVersion"]
+                })
+                || (duplicate.is_none() && catalog.keys.contains(key))
+            {
+                let mut retry = row;
+                for field in [
+                    "duplicate",
+                    "expectedVersion",
+                    "related",
+                    "relatedID",
+                    "differences",
+                    "keyConflict",
+                ] {
+                    retry.as_object_mut().unwrap().remove(field);
                 }
+                retry["key"] = retry["originalKey"].clone();
+                let retry = preview(retry, &catalog)?;
+                save_preview(store, &retry, retry["format"] == "web")?;
+                errors.push(retry);
+                continue;
+            }
+            if let Some(id) = duplicate {
+                let current = store.paper(id)?;
                 let mut changed = current.clone();
                 let mut dirty = false;
                 if !destination.is_empty()
@@ -362,9 +402,11 @@ fn commit(store: &Store, args: &Value) -> Result<Value> {
                 if dirty {
                     store.call("save", &json!({"paper":changed}), "desktop:import")?;
                 }
+                if !ids.contains(&json!(id)) {
+                    ids.push(json!(id));
+                }
                 duplicates += 1
             } else {
-                let key = value(&row, "key")?;
                 if !valid_key(key) {
                     bail!("无效引用键")
                 }
@@ -376,6 +418,23 @@ fn commit(store: &Store, args: &Value) -> Result<Value> {
                 }
                 for field in ["title", "authors", "year", "journal", "doi"] {
                     data.insert(field.into(), json!(text(row.as_object().unwrap(), field)));
+                }
+                let mut sources = Map::new();
+                for field in [
+                    "title", "authors", "year", "journal", "doi", "arxiv", "pmid",
+                ] {
+                    if row[field].as_str().is_some_and(|v| !v.is_empty()) {
+                        sources.insert(
+                            field.into(),
+                            row.get("origin").unwrap_or(&row["format"]).clone(),
+                        );
+                    }
+                }
+                data.insert("fieldSources".into(), json!(sources));
+                let parent = catalog.version_of(&row);
+                if let Some(id) = parent {
+                    data.insert("versions".into(), json!([id]));
+                    data.remove("relatedID");
                 }
                 data.insert("favorite".into(), json!(false));
                 data.insert(
@@ -401,6 +460,12 @@ fn commit(store: &Store, args: &Value) -> Result<Value> {
                     store.db.execute("INSERT INTO reference_keys(id,original,proposed,actor,created,version) VALUES(?,?,?,'desktop:import',?,1)",params![token,row["originalKey"].as_str().unwrap_or(""),key,now])?
                     ;
                 }
+                if let Some(id) = parent {
+                    store.link_version(id, token)?;
+                }
+                catalog.include(&store.paper(token)?);
+                ids.push(json!(token));
+                new_ids.push(json!(token));
                 added += 1;
             }
             store
@@ -410,7 +475,9 @@ fn commit(store: &Store, args: &Value) -> Result<Value> {
                 .db
                 .execute("DELETE FROM temp.reference_web WHERE token=?", [token])?;
         }
-        Ok(json!({"added":added,"duplicates":duplicates,"errors":errors}))
+        Ok(
+            json!({"added":added,"duplicates":duplicates,"errors":errors,"ids":ids,"newIDs":new_ids}),
+        )
     })();
     store
         .db
@@ -457,7 +524,8 @@ fn undo(store: &Store, args: &Value) -> Result<Value> {
 
 struct Catalog {
     keys: BTreeSet<String>,
-    records: BTreeMap<String, Value>,
+    records: BTreeMap<String, Vec<Value>>,
+    related: BTreeMap<String, Value>,
 }
 impl Catalog {
     fn new(store: &Store) -> Result<Self> {
@@ -465,6 +533,7 @@ impl Catalog {
         let mut out = Self {
             keys: BTreeSet::new(),
             records: BTreeMap::new(),
+            related: BTreeMap::new(),
         };
         for paper in snapshot["papers"].as_array().unwrap() {
             out.include(paper)
@@ -478,19 +547,96 @@ impl Catalog {
         if row["trashed"].as_bool() == Some(true) {
             return;
         }
+        let mut record = json!({});
+        for field in BIB.into_iter().chain(["id", "version", "arxiv", "pmid"]) {
+            if let Some(value) = row.get(field) {
+                record[field] = value.clone();
+            }
+        }
+        if !record["id"].is_string() {
+            record["id"] = row["token"].clone();
+            record["version"] = json!(1);
+        }
         for id in identities(row) {
-            self.records.insert(id, row.clone());
+            self.records.entry(id).or_default().push(record.clone());
+        }
+        for key in related_keys(row) {
+            self.related.insert(key, record.clone());
         }
     }
-    fn duplicate(&self, row: &Value) -> Option<Value> {
-        identities(row)
+    fn related(&self, row: &Value) -> Option<&Value> {
+        related_keys(row)
             .into_iter()
-            .find_map(|id| self.records.get(&id).cloned())
+            .find_map(|key| self.related.get(&key))
+    }
+    fn version_of(&self, row: &Value) -> Option<&str> {
+        if let Some(base) = arxiv_base(row)
+            && let Some(existing) = self.related.get(&base)
+        {
+            return (id_field(existing, "arxiv") != id_field(row, "arxiv"))
+                .then(|| existing["id"].as_str())
+                .flatten();
+        }
+        let existing = self.related.get(&format!("doi:{}", id_field(row, "doi")))?;
+        if id_field(existing, "arxiv").is_empty() == id_field(row, "arxiv").is_empty() {
+            return None;
+        }
+        existing["id"].as_str()
+    }
+    fn duplicate(&self, row: &Value) -> Option<&Value> {
+        let mut found: Option<&Value> = None;
+        for id in identities(row) {
+            for candidate in self.records.get(&id).into_iter().flatten() {
+                if ["doi", "pmid"].iter().any(|field| {
+                    let a = id_field(row, field);
+                    let b = id_field(candidate, field);
+                    !a.is_empty() && !b.is_empty() && a != b
+                }) {
+                    continue;
+                }
+                if found.is_some_and(|other| other["id"] != candidate["id"]) {
+                    return None;
+                }
+                found = Some(candidate);
+            }
+        }
+        found
     }
 }
-fn identities(row: &Value) -> Vec<String> {
+fn id_field(row: &Value, field: &str) -> String {
+    normalize_id(row[field].as_str().unwrap_or(""), field)
+}
+fn arxiv_base(row: &Value) -> Option<String> {
+    let value = id_field(row, "arxiv");
+    if value.is_empty() {
+        return None;
+    }
+    let base = value
+        .rsplit_once('v')
+        .filter(|(_, v)| !v.is_empty() && v.bytes().all(|c| c.is_ascii_digit()))
+        .map_or(value.as_str(), |(s, _)| s);
+    Some(format!("arxiv:{base}"))
+}
+fn related_keys(row: &Value) -> Vec<String> {
     let mut out = Vec::new();
-    for field in ["doi", "pmid", "arxiv"] {
+    if let Some(base) = arxiv_base(row) {
+        out.push(base)
+    }
+    for key in ["doi", "title"] {
+        let id = id_field(row, key);
+        if !id.is_empty() {
+            out.push(format!("{key}:{id}"))
+        }
+    }
+    out
+}
+fn identities(row: &Value) -> Vec<String> {
+    let arxiv = id_field(row, "arxiv");
+    if !arxiv.is_empty() {
+        return vec![format!("arxiv:{arxiv}")];
+    }
+    let mut out = Vec::new();
+    for field in ["doi", "pmid"] {
         if let Some(v) = row[field]
             .as_str()
             .map(|value| normalize_id(value, field))
@@ -506,19 +652,33 @@ fn identities(row: &Value) -> Vec<String> {
     }
     out
 }
-fn normalize_id(value: &str, field: &str) -> String {
+pub(crate) fn normalize_id(value: &str, field: &str) -> String {
     let value = value.trim().to_lowercase();
+    if field == "arxiv" {
+        return value
+            .trim_start_matches("arxiv:")
+            .trim_start_matches("https://arxiv.org/abs/")
+            .trim_start_matches("https://arxiv.org/pdf/")
+            .trim_end_matches(".pdf")
+            .trim()
+            .to_owned();
+    }
+    if field == "pmid" {
+        return value
+            .trim_start_matches("pmid:")
+            .trim_start_matches("https://pubmed.ncbi.nlm.nih.gov/")
+            .trim_end_matches('/')
+            .trim()
+            .to_owned();
+    }
     if field == "doi" {
         return value
             .trim_start_matches("doi:")
             .trim_start_matches("https://doi.org/")
+            .trim_start_matches("http://doi.org/")
+            .trim_start_matches("https://dx.doi.org/")
+            .trim()
             .to_owned();
-    }
-    if field == "arxiv" {
-        return regex::Regex::new(r"v\d+$")
-            .unwrap()
-            .replace(&value, "")
-            .into_owned();
     }
     value
 }

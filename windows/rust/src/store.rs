@@ -5,6 +5,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, backup::Backup, params}
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     fs,
     io::Write,
@@ -13,14 +14,26 @@ use std::{
 };
 use uuid::Uuid;
 
+mod metadata;
+
 const MAX_PDF_BYTES: usize = 192 * 1024 * 1024;
 
 pub struct Store {
     pub db: Connection,
     pub root: PathBuf,
+    library_id: String,
+    new_pdfs: RefCell<BTreeSet<String>>,
 }
 
 impl Store {
+    fn new(db: Connection, root: PathBuf) -> Self {
+        Self {
+            db,
+            root,
+            library_id: Uuid::new_v4().to_string(),
+            new_pdfs: RefCell::default(),
+        }
+    }
     pub fn open(root: &Path, create: bool) -> Result<Self> {
         if !root.is_absolute() {
             bail!("文献库路径无效")
@@ -56,7 +69,7 @@ impl Store {
                     OpenFlags::empty()
                 },
         )?;
-        let store = Self { db, root };
+        let store = Self::new(db, root);
         store.prepare(create)?;
         Ok(store)
     }
@@ -79,7 +92,7 @@ impl Store {
         )?;
         db.pragma_update(None, "trusted_schema", "OFF")?;
         Self::check_schema(&db)?;
-        Ok(Self { db, root })
+        Ok(Self::new(db, root))
     }
 
     fn prepare(&self, create: bool) -> Result<()> {
@@ -108,11 +121,26 @@ impl Store {
             )?;
         }
         Self::check_schema(&self.db)?;
+        if version == 1
+            && !table_exists(&self.db, "metadata_batches")?
+            && self
+                .db
+                .query_row("SELECT EXISTS(SELECT 1 FROM papers)", [], |r| {
+                    r.get::<_, bool>(0)
+                })?
+        {
+            let backup = self
+                .root
+                .join(format!("library.sqlite-before-metadata-{}", Uuid::new_v4()));
+            self.db
+                .execute("VACUUM INTO ?", [backup.to_str().context("备份路径无效")?])?;
+        }
         self.db.execute_batch(
             "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
              CREATE TABLE IF NOT EXISTS drafts(token TEXT PRIMARY KEY,id TEXT NOT NULL REFERENCES papers(id),proposal TEXT NOT NULL,created REAL NOT NULL);
              CREATE TABLE IF NOT EXISTS paper_merges(source_id TEXT PRIMARY KEY REFERENCES papers(id),target_id TEXT NOT NULL REFERENCES papers(id),source_key TEXT NOT NULL,target_key TEXT NOT NULL,operation_id TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS reference_queue(token TEXT PRIMARY KEY,payload TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS metadata_batches(batch TEXT PRIMARY KEY,actor TEXT NOT NULL,created REAL NOT NULL,changes TEXT NOT NULL,undone REAL);
              CREATE TABLE IF NOT EXISTS reference_keys(id TEXT PRIMARY KEY REFERENCES papers(id),original TEXT NOT NULL,proposed TEXT NOT NULL,actor TEXT NOT NULL,created REAL NOT NULL,version INTEGER NOT NULL,undo_version INTEGER,undone REAL);
              CREATE TABLE IF NOT EXISTS positions(id TEXT PRIMARY KEY REFERENCES papers(id) ON DELETE CASCADE,value TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS thumbnails(id TEXT PRIMARY KEY REFERENCES papers(id) ON DELETE CASCADE,hash TEXT NOT NULL,data TEXT NOT NULL);
@@ -155,6 +183,9 @@ impl Store {
         match op {
             "ready" => Ok(json!(true)),
             "snapshot" => crate::references::decorate_snapshot(self, self.snapshot()?),
+            "metadataDetail" | "saveMetadata" | "undoMetadata" if actor == "desktop" => {
+                self.metadata(op, args)
+            }
             "project" => {
                 let name = clean(value_str(args, "name")?, 1000)?;
                 if name.is_empty() {
@@ -198,11 +229,16 @@ impl Store {
     }
 
     pub fn paper(&self, id: &str) -> Result<Value> {
+        self.read_paper(id, true)
+    }
+
+    fn read_paper(&self, id: &str, detail: bool) -> Result<Value> {
         valid_uuid(id)?;
         let row = self
             .db
             .query_row(
-                "SELECT id,hash,key,pages,created,version,trashed,data FROM papers WHERE id=?",
+                if detail { "SELECT id,hash,key,pages,created,version,trashed,data FROM papers WHERE id=?" }
+                else { "SELECT id,hash,key,pages,created,version,trashed,json_remove(data,'$.evidence','$.fieldRevisions') FROM papers WHERE id=?" },
                 [id],
                 |r| {
                     Ok((
@@ -261,7 +297,7 @@ impl Store {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut papers = ids
             .iter()
-            .map(|id| self.paper(id))
+            .map(|id| self.read_paper(id, false))
             .collect::<Result<Vec<_>>>()?;
         let mut aliases: BTreeMap<String, Vec<String>> = BTreeMap::new();
         if table_exists(&self.db, "paper_merges")? {
@@ -332,13 +368,16 @@ impl Store {
         for ids in groups.values().filter(|ids| ids.len() > 1) {
             for id in ids {
                 if let Some(paper) = papers.iter_mut().find(|p| p["id"] == *id) {
+                    let versions = paper["versions"].as_array().cloned().unwrap_or_default();
                     let related = paper
                         .as_object_mut()
                         .unwrap()
                         .entry("related")
                         .or_insert(json!([]));
                     for peer in ids.iter().filter(|peer| *peer != id) {
-                        if !related.as_array().unwrap().iter().any(|v| v == peer) {
+                        if !versions.iter().any(|v| v == peer)
+                            && !related.as_array().unwrap().iter().any(|v| v == peer)
+                        {
                             related.as_array_mut().unwrap().push(json!(peer));
                         }
                     }
@@ -351,12 +390,19 @@ impl Store {
         let projects = statement
             .query_map([], |r| r.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(json!({
+        let mut snapshot = json!({
             "name": self.root.file_name().and_then(|v| v.to_str()).unwrap_or("RefShelf"),
+            "agentEnabled": cfg!(feature = "agent"),
+            "libraryID": self.library_id,
             "papers": papers,
             "projects": projects,
             "pending": []
-        }))
+        });
+        if table_exists(&self.db,"metadata_batches")? && let Some(batch) = self.db.query_row(
+            "SELECT batch FROM metadata_batches WHERE actor='desktop:metadata' AND undone IS NULL ORDER BY rowid DESC LIMIT 1", [], |r| r.get::<_,String>(0)).optional()? {
+            snapshot["undoBatch"] = json!(batch);
+        }
+        Ok(snapshot)
     }
 
     fn save(
@@ -438,10 +484,37 @@ impl Store {
                     .ok_or_else(|| anyhow!("书目字段不完整"))?
             ),
         );
-        stored.insert(
-            "needsReview".into(),
-            json!(input["needsReview"].as_bool().unwrap_or(false)),
-        );
+        if actor == "desktop:import" {
+            for field in [
+                "url",
+                "otherURLs",
+                "pdfURL",
+                "otherPDFURLs",
+                "needsReview",
+                "versions",
+            ] {
+                if let Some(value) = input.get(field) {
+                    stored.insert(field.into(), value.clone());
+                }
+            }
+        }
+        if matches!(actor, "desktop:metadata" | "desktop:undoMetadata") {
+            for field in [
+                "arxiv",
+                "pmid",
+                "fieldSources",
+                "fieldRevisions",
+                "confirmed",
+                "needsReview",
+                "evidence",
+            ] {
+                if let Some(value) = input.get(field) {
+                    stored.insert(field.into(), value.clone());
+                }
+            }
+        } else {
+            metadata::mark_legacy_edits(&mut stored, &current, actor, version + 1);
+        }
         stored.insert(
             "marks".into(),
             validate_marks(
@@ -541,7 +614,9 @@ impl Store {
                     self.save(&changed, actor, false, false)?;
                 }
             }
-            return Ok(json!({"added":0,"duplicates":1,"errors":[],"id":id}));
+            return Ok(
+                json!({"added":0,"duplicates":1,"errors":[],"id":id,"ids":[id],"newIDs":[]}),
+            );
         }
         let meta = args
             .get("metadata")
@@ -591,6 +666,26 @@ impl Store {
             );
         }
         data.insert("title".into(), json!(title));
+        let sources = args
+            .get("fieldSources")
+            .or_else(|| meta.get("fieldSources"));
+        let mut saved_sources = Map::new();
+        for field in metadata::FIELDS {
+            if let Some(source) = sources.and_then(|s| s[field].as_str()) {
+                saved_sources.insert(field.into(), json!(clean(source, 256)?));
+            }
+        }
+        if !meta.contains_key("title") {
+            saved_sources.insert("title".into(), json!("filename"));
+        }
+        data.insert("fieldSources".into(), json!(saved_sources));
+        if let Some(parent) = args["versionOf"].as_str() {
+            let original = self.paper(parent)?;
+            if original["trashed"] != false {
+                bail!("原条目已移至废纸篓")
+            }
+            data.insert("versions".into(), json!([parent]));
+        }
         data.insert(
             "tags".into(),
             json!(
@@ -643,16 +738,38 @@ impl Store {
         let temporary = target.with_extension("tmp");
         fs::write(&temporary, &bytes)?;
         fs::rename(&temporary, &target)?;
-        let result = self.db.execute(
-            "INSERT INTO papers(id,hash,key,pages,created,version,trashed,data,source,actor) VALUES(?,?,?,?,?,1,0,?,?,?)",
-            params![id,hash,key,pages,now(),serde_json::to_string(&data)?,name,actor],
-        );
+        let result = (|| -> Result<()> {
+            // Agent imports already run inside their own transaction.
+            let parent = args["versionOf"].as_str();
+            let tx = parent
+                .map(|_| {
+                    rusqlite::Transaction::new_unchecked(
+                        &self.db,
+                        rusqlite::TransactionBehavior::Immediate,
+                    )
+                })
+                .transpose()?;
+            self.db.execute(
+                "INSERT INTO papers(id,hash,key,pages,created,version,trashed,data,source,actor) VALUES(?,?,?,?,?,1,0,?,?,?)",
+                params![id,hash,key,pages,now(),serde_json::to_string(&data)?,name,actor],
+            )?;
+            if let (Some(parent), Some(tx)) = (parent, tx) {
+                self.link_version(parent, &id)?;
+                tx.commit()?;
+            }
+            Ok(())
+        })();
         if let Err(error) = result {
             let _ = fs::remove_file(target);
-            return Err(error.into());
+            return Err(error);
         }
         self.save_cover(args, &id, &hash);
-        Ok(json!({"added":1,"duplicates":0,"errors":[],"id":id,"paper":self.paper(&id)?}))
+        if actor == "desktop:import" {
+            self.new_pdfs.borrow_mut().insert(id.clone());
+        }
+        Ok(
+            json!({"added":1,"duplicates":0,"errors":[],"id":id,"ids":[id],"newIDs":[id],"paper":self.paper(&id)?}),
+        )
     }
 
     fn attach_pdf(&self, args: &Value, actor: &str) -> Result<Value> {
@@ -881,7 +998,28 @@ impl Store {
                     }
                 )
             };
-            for field in ["doi", "url", "arxiv", "pmid"] {
+            let arxiv = p["arxiv"].as_str().unwrap_or("");
+            let pmid = p["pmid"].as_str().unwrap_or("");
+            if !arxiv.is_empty() {
+                output += &format!(
+                    ",\n  {} = {{arXiv}},\n  eprint = {{{}}}",
+                    if modern {
+                        "eprinttype"
+                    } else {
+                        "archivePrefix"
+                    },
+                    arxiv.replace(['{', '}', ' '], "")
+                );
+            } else if modern && !pmid.is_empty() {
+                output += &format!(
+                    ",\n  eprinttype = {{pubmed}},\n  eprint = {{{}}}",
+                    pmid.replace(['{', '}', ' '], "")
+                );
+            }
+            for field in ["doi", "url", "pmid"] {
+                if modern && field == "pmid" && arxiv.is_empty() {
+                    continue;
+                }
                 if let Some(v) = p[field].as_str().filter(|v| !v.is_empty()) {
                     output += &format!(",\n  {field} = {{{}}}", v.replace(['{', '}', ' '], ""))
                 }

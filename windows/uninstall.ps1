@@ -49,8 +49,16 @@ function Test-App {
     }
     $package = [IO.File]::ReadAllText($manifest) | ConvertFrom-Json
     $files = $package.files.PSObject.Properties
+    # Old manifests always shipped the Agent. A desktop-only exception also
+    # requires the compiled host to identify itself as desktop-only.
+    $desktopOnly = $package.agentEnabled -is [bool] -and !$package.agentEnabled
+    if ($desktopOnly -eq $request.agentEnabled -or
+        ($desktopOnly -and ($files['refshelf-agent.exe'] -or $files['windows\approval.ps1'])) -or
+        (!$desktopOnly -and (!$files['refshelf-agent.exe'] -or !$files['windows\approval.ps1']))) {
+        throw '便携版组件与程序不符'
+    }
     if ($package.version -ne $request.version -or !$files['RefShelf.exe'] -or
-        !$files['refshelf-agent.exe'] -or !$files['web\index.html']) { throw '便携版文件清单无效' }
+        !$files['web\index.html']) { throw '便携版文件清单无效' }
     $count = 0
     $dirs = [Collections.Generic.HashSet[string]]::new()
     foreach ($item in $items) {

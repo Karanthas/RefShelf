@@ -1,4 +1,4 @@
-RefShelf 1.2.2  ·  安装与恢复
+RefShelf 1.3.0  ·  安装与恢复
 
 升级前备份文献库、Preferences、项目书目和 Word 文稿，再退出 RefShelf、旧版程序及所有 Agent。安装包和应用 ZIP 任选一个。
 
@@ -12,7 +12,7 @@ Windows 原生版  ·  x64，需 WebView2 Evergreen Runtime
 要用浏览器扩展或从笔记链接返回原文，请选安装程序。
 默认安装到 %LOCALAPPDATA%\Programs\RefShelf Native，可另选可写空目录。
 升级沿用原目录。换盘请先选「仅卸载软件」再安装，保留库、备份和偏好。
-MCP 使用绝对路径时，更新 refshelf-agent.exe 的路径并保留 --mcp。
+兼容版 MCP 使用绝对路径时，更新 refshelf-agent.exe 的路径并保留 --mcp。
 默认库在 %LOCALAPPDATA%\RefShelf\Library。
 PDF.js 用于阅读，PDFium 提取正文。Tesseract 随包提供英文和简体中文识别数据。
 选中英文按 Ctrl+Enter 划译。若提示「下载离线包」，确认后首次下载约 107 MB。
@@ -20,11 +20,20 @@ PDF.js 用于阅读，PDFium 提取正文。Tesseract 随包提供英文和简�
 Windows 版本未签名，尚未在 Windows 实机验证。建议先用库副本试用。
 
 更新与卸载
-从 v1.2.1 或更早版本升级，请先手动安装 v1.2.2。此后启动时会检查 GitHub 稳定版。
+v1.2.1 及更早版本请手动升级。自 v1.2.2 起，启动时会检查 GitHub 稳定版。
 「暂不更新」仅关闭本次提醒。「跳过此版本」后仍可在「设置 → 检查更新」中找到该版。
 「直接更新」下载并校验安装包，再打开系统安装器。要继续使用便携版，请下载新版 ZIP 并解压到新目录。
 「设置 → 卸载…」默认保留全部库。勾选并确认后，所选库及其托管 PDF、笔记会移到系统回收站或废纸篓。
 独立备份和库外原件保留。Windows 可移动磁盘上的库不参与清理。便携版需保留原目录名 RefShelf 和完整文件。
+
+题录与版本
+单击行编辑，双击或 Enter 阅读。「添加新版本」分配独立引用键，补附件沿用原键。
+进度环表示处理中，感叹号打开核对，箭头重试，对勾表示已确认。
+点地球放大镜才查询当前条目。批量按钮显示可查篇数。查询只向 Crossref、arXiv 或 PubMed 发送对应编号。
+核对后点「应用」。「撤销本次补全」保留后续改动。旧库升级前请保留独立备份。
+
+默认构建兼容 CLI 和 MCP。纯桌面构建不含 Agent，Mac 使用 REFSHELF_AGENT=0 npm run build。
+Windows PowerShell 先运行 $env:REFSHELF_AGENT="0"，再运行 npm run release:windows。
 
 选择或迁移文献库
 首次使用可选默认位置、另选位置新建或打开已有库。「新建空库」不带入原论文。
@@ -45,7 +54,7 @@ Windows 版本未签名，尚未在 Windows 实机验证。建议先用库副本
 Word 稿件、导出的 .bib 和本机自动更新设置需另行保留。副本需重新绑定 .bib。
 
 
-RefShelf 1.2.2  ·  Installation and recovery
+RefShelf 1.3.0  ·  Installation and recovery
 
 Back up the library, Preferences, project bibliographies and Word manuscripts,
 then quit RefShelf, the previous app and every Agent process. Choose one package.
@@ -63,7 +72,7 @@ Default install  %LOCALAPPDATA%\Programs\RefShelf Native
 Default library  %LOCALAPPDATA%\RefShelf\Library
 Choose an empty, writable app folder during installation. Upgrades reuse it.
 To move the app, choose 仅卸载软件 and reinstall. Your libraries and preferences stay.
-Update any absolute MCP path to refshelf-agent.exe and keep the --mcp argument.
+In compatibility builds, update any absolute MCP path to refshelf-agent.exe and keep the --mcp argument.
 PDF.js displays pages. PDFium extracts text. Tesseract ships with English and Simplified Chinese data.
 Select English text and press Ctrl+Enter. If prompted, confirm the one-time
 offline pack download (about 107 MB). No Python setup is needed. Selected
@@ -71,7 +80,7 @@ text stays on your device. The Windows build is unsigned and has
 not been tested on Windows hardware. Try it with a library copy first.
 
 Update or uninstall
-Install v1.2.2 manually if you use v1.2.1 or earlier. RefShelf then checks GitHub for stable releases on startup.
+Upgrade manually from v1.2.1 or earlier. Starting with v1.2.2, RefShelf checks GitHub for stable releases on startup.
 暂不更新 dismisses this reminder. 跳过此版本 skips automatic reminders for this version.
 设置 → 检查更新 includes skipped versions. 直接更新 verifies the download and opens the system installer.
 To keep using a portable copy, extract the new ZIP into a fresh folder instead.
@@ -79,6 +88,18 @@ To keep using a portable copy, extract the new ZIP into a fresh folder instead.
 managed PDFs and notes, go to Trash or the Recycle Bin. Separate backups and external
 originals stay in place. Windows excludes libraries on removable drives.
 For a Windows ZIP, keep the RefShelf folder name and all files intact.
+
+Records and versions
+Click a row to edit it. Double-click or press Enter to read. Add a version for
+a separate key or attach a missing PDF to keep the existing key.
+A spinner means work is in progress, ! opens review, the arrow retries one
+lookup and a check mark means confirmed. The globe queries one paper.
+A batch count shows eligible papers. Only the identifier goes to Crossref,
+arXiv or PubMed. Review and apply fields. Undo keeps later edits.
+
+The default build includes CLI and MCP support. For desktop only, run
+REFSHELF_AGENT=0 npm run build on Mac. In Windows PowerShell, set
+$env:REFSHELF_AGENT="0" before running npm run release:windows.
 
 Choose or move a library
 At first launch, accept the default, create an empty library elsewhere or open

@@ -1,5 +1,6 @@
 pub mod store;
 pub use store::Store;
+#[cfg(feature = "agent")]
 pub mod agent;
 pub mod index;
 pub mod system;

@@ -534,8 +534,15 @@ func searchIndex(_ lib: Library, query: String, id scopedID: String? = nil, proj
     return hits
 }
 
-func indexedPage(_ lib: Library, id: String, page: Int) throws -> JSON {
-    try prepareIndex(lib)
+func cachedPage(_ lib: Library, id: String, hash: String, page: Int) throws -> JSON? {
+    guard try !lib.run("SELECT 1 FROM papers WHERE id=? AND hash=? AND trashed=0", [id,hash]).isEmpty,
+          try !lib.run("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='index_pages'").isEmpty else { return nil }
+    let data = try indexedPage(lib, id: id, page: page, readOnly: true)
+    return data["pending"] as? Bool == true ? nil : data
+}
+
+func indexedPage(_ lib: Library, id: String, page: Int, readOnly: Bool = false) throws -> JSON {
+    if !readOnly { try prepareIndex(lib) }
     guard page > 0, let paper = try lib.run("SELECT hash,pages FROM papers WHERE id=? AND trashed=0", [id]).first,
           let hash = paper["hash"] as? String, let pages = paper["pages"] as? Int, page <= pages else { throw Problem("未找到这一页") }
     let state = try lib.run("SELECT hash,status,ocr,error FROM index_pages WHERE id=? AND page=? AND version=?", [id, page, indexVersion]).first

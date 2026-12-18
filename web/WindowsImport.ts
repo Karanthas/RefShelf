@@ -1,18 +1,20 @@
 import {
   getDocument,
   GlobalWorkerOptions,
+  OPS,
   type PDFDocumentProxy,
   type PDFPageProxy,
 } from 'pdfjs-dist'
 import worker from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import {
-  describe,
+  extractPage,
+  metadataCandidates,
   thumbnail as makeThumbnail,
   overlap,
   readingOrder,
   type Block,
 } from '../windows/pdf'
-import { call, type Box, type Paper, type Report } from './native'
+import { call, isWindows, type Box, type Candidate, type IndexedPage, type Paper, type Report } from './native'
 
 GlobalWorkerOptions.workerSrc = worker
 
@@ -95,18 +97,81 @@ export async function recognizeRegion(pdf: PDFDocumentProxy, n: number, box: Box
   return { ocr: existing.some((b) => b.ocr), blocks }
 }
 
-export async function importWindowsPDF(name: string, base64: string, project?: string) {
+async function indexedBlocks(id: string, hash: string, page: number, signal: AbortSignal): Promise<Block[]> {
+  // Only inspect the background queue's cache. Never request reader priority.
+  let last = -1, stalledSince = Date.now(), finished = false
+  for (;;) {
+    signal.throwIfAborted()
+    const cached = await call<IndexedPage | null>('indexPage', { id, hash, page })
+    if (cached) return cached.blocks.map((block) => ({ ...block, ocr: true }))
+    if (finished) throw new Error('此页没有可用的识别结果')
+    signal.throwIfAborted()
+    const progress = await call<{ total: number; done: number; failed: number; paused: boolean; error: string }>('progress')
+    const completed = progress.done + progress.failed
+    if (completed !== last) {
+      last = completed
+      stalledSince = Date.now()
+    }
+    if (progress.paused || progress.error || completed >= progress.total || Date.now() - stalledSince > 120_000) {
+      // Recheck once in case the last page completed between these two reads.
+      finished = true
+      continue
+    }
+    signal.throwIfAborted()
+    await new Promise<void>((resolve) => {
+      function done() {
+        clearTimeout(timer)
+        signal.removeEventListener('abort', done)
+        resolve()
+      }
+      const timer = setTimeout(done, 1500)
+      signal.addEventListener('abort', done, { once: true })
+    })
+  }
+}
+
+export async function recognizePaper(paper: Paper, signal: AbortSignal): Promise<Candidate[]> {
+  const { id, hash } = paper
+  signal.throwIfAborted()
+  const data = await call<string>(isWindows ? 'metadataPDF' : 'pdf', { id, hash })
+  signal.throwIfAborted()
+  const task = getDocument(pdfOptions(decode(data)))
+  const stop = () => void task.destroy().catch(() => {})
+  signal.addEventListener('abort', stop, { once: true })
+  try {
+    const pdf = await task.promise
+    const filename = paper.fieldSources?.title === 'filename' ? paper.title : ''
+    const candidates = await metadataCandidates(pdf, filename, async (page) => {
+      signal.throwIfAborted()
+      const result = await extractPage(pdf, page, { OPS }, () => indexedBlocks(id, hash, page, signal))
+        .catch(() => null)
+      signal.throwIfAborted()
+      return result?.blocks ?? null
+    })
+    signal.throwIfAborted()
+    return candidates
+  } finally {
+    signal.removeEventListener('abort', stop)
+    if (!signal.aborted) await task.destroy()
+  }
+}
+
+export async function importWindowsPDF(name: string, base64: string, project?: string, versionOf?: string) {
   const bytes = decode(base64),
     task = getDocument(pdfOptions(bytes))
   try {
     const pdf = await task.promise
-    const [{ metadata }, cover] = await Promise.all([describe(pdf, name), thumbnail(pdf)])
+    const fieldSources = { title: 'filename' }
+    const title = name.replace(/\.pdf$/i, '').trim() || name
+    const cover = await thumbnail(pdf).catch(() => undefined)
     return await call<Imported>('importPDF', {
       name,
       bytes: base64,
       pages: pdf.numPages,
-      metadata,
+      metadata: { title, needsReview: true, fieldSources },
+      fieldSources,
       project,
+      versionOf,
       thumbnail: cover,
     })
   } finally {
@@ -114,10 +179,10 @@ export async function importWindowsPDF(name: string, base64: string, project?: s
   }
 }
 
-async function importFile(file: File, project?: string) {
+async function importFile(file: File, project?: string, versionOf?: string) {
   if (!/\.pdf$/i.test(file.name)) throw new Error(`${file.name} 不是 PDF`)
   if (file.size > MAX_DROPPED_PDF) throw new Error(`${file.name} 超过 190 MiB`)
-  return importWindowsPDF(file.name, encode(new Uint8Array(await file.arrayBuffer())), project)
+  return importWindowsPDF(file.name, encode(new Uint8Array(await file.arrayBuffer())), project, versionOf)
 }
 
 export async function attachWindowsPDF(paper: Pick<Paper, 'id' | 'version'>, url?: string) {
@@ -144,18 +209,18 @@ export async function attachWindowsPDF(paper: Pick<Paper, 'id' | 'version'>, url
   }
 }
 
-const failures = new Map<string, { file: File | PickedPDF; project?: string }>()
+const failures = new Map<string, { file: File | PickedPDF; project?: string; versionOf?: string }>()
 export function clearFailedPDFs() {
   failures.clear()
 }
-export async function importWindowsFile(file: File | PickedPDF, project?: string): Promise<Imported> {
+export async function importWindowsFile(file: File | PickedPDF, project?: string, versionOf?: string): Promise<Imported> {
   try {
     return file instanceof File
-      ? await importFile(file, project)
-      : await importWindowsPDF(file.name, await call<string>('readPickedPDF', { token: file.token }), project)
+      ? await importFile(file, project, versionOf)
+      : await importWindowsPDF(file.name, await call<string>('readPickedPDF', { token: file.token }), project, versionOf)
   } catch (error) {
     const token = crypto.randomUUID()
-    failures.set(token, { file, project })
+    failures.set(token, { file, project, versionOf })
     const message = file.name + ' · ' + (error instanceof Error ? error.message : String(error))
     return { added: 0, duplicates: 0, errors: [{ token, message }] }
   }
@@ -164,12 +229,12 @@ export async function retryWindowsPDF(token: string) {
   const failed = failures.get(token)
   if (!failed) throw new Error('请重新选择 PDF')
   failures.delete(token)
-  return importWindowsFile(failed.file, failed.project)
+  return importWindowsFile(failed.file, failed.project, failed.versionOf)
 }
-export async function importPickedPDFs(folder: boolean, project?: string) {
-  const picked = await call<PickedPDF[]>('pickPDF', { folder, multiple: true })
+export async function importPickedPDFs(folder: boolean, project?: string, versionOf?: string) {
+  const picked = await call<PickedPDF[]>('pickPDF', { folder: !versionOf && folder, multiple: !versionOf })
   clearFailedPDFs()
   const reports: Imported[] = []
-  for (const item of picked) reports.push(await importWindowsFile(item, project))
+  for (const item of versionOf ? picked.slice(0, 1) : picked) reports.push(await importWindowsFile(item, project, versionOf))
   return reports
 }

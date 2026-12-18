@@ -22,7 +22,11 @@ VIAddVersionKey "LegalCopyright" "RefShelf"
 !define MUI_ICON "${APP}/RefShelf.ico"
 !define MUI_UNICON "${APP}/RefShelf.ico"
 !define MUI_WELCOMEPAGE_TITLE "安装 RefShelf"
+!ifdef DESKTOP_ONLY
+!define MUI_WELCOMEPAGE_TEXT "将为当前用户安装 RefShelf 纯桌面版。$\r$\n$\r$\n请先备份文献库并退出旧版。"
+!else
 !define MUI_WELCOMEPAGE_TEXT "将为当前用户安装 RefShelf。$\r$\n$\r$\n请先备份文献库并退出旧版及 Agent。"
+!endif
 !define MUI_FINISHPAGE_RUN "$INSTDIR\RefShelf.exe"
 !insertmacro MUI_PAGE_WELCOME
 !define MUI_DIRECTORYPAGE_TEXT_TOP "这里只安装程序。论文和笔记的位置可在设置中单独选择。"
@@ -76,7 +80,11 @@ Function CheckDirectory
   GetFullPathName $INSTDIR "$INSTDIR"
   ${If} $PreviousDir != ""
   ${AndIf} $INSTDIR != $PreviousDir
+    !ifdef DESKTOP_ONLY
+    MessageBox MB_ICONSTOP "请先卸载原程序，再选择新目录安装。" /SD IDOK
+    !else
     MessageBox MB_ICONSTOP "请先卸载原程序，再选择新目录安装。换盘后请更新 MCP 的 refshelf-agent.exe 路径，保留 --mcp。" /SD IDOK
+    !endif
     Abort
   ${EndIf}
   InitPluginsDir

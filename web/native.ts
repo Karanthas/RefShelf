@@ -1,4 +1,7 @@
 export type Box = [number, number, number, number] // x,y,w,h normalized, top left, rotated crop box
+export type Field = 'title' | 'authors' | 'year' | 'journal' | 'doi' | 'arxiv' | 'pmid'
+export type Evidence = {page: number; box?: Box}
+export type Candidate = {field: Field; value: string; source: string; reliable: boolean; evidence?: Evidence}
 export interface Mark {
   id: string
   page: number
@@ -23,6 +26,10 @@ export interface Paper {
   marks: Mark[]
   favorite: boolean
   needsReview?: boolean
+  confirmed?: boolean
+  fieldSources?: Partial<Record<Field,string>>
+  evidence?: Partial<Record<Field,Evidence>>
+  versions?: string[]
   related?: string[]
   mergedInto?: string
   aliases?: string[]
@@ -69,6 +76,9 @@ export interface Reference {
   pending?: boolean
 }
 export interface Library {
+  libraryID: string
+  agentEnabled?: boolean
+  undoBatch?: string
   name: string
   papers: Paper[]
   projects: string[]
@@ -85,7 +95,7 @@ export interface StorageInfo {
 }
 export type Hit = {id: string; hash?: string; page: number; text: string; box?: Box; ocr: boolean}
 export type IndexedPage = {ocr: boolean; blocks: {text: string; box: Box}[]}
-export type Report = {added: number; duplicates: number; errors: {message: string; token?: string}[]}
+export type Report = {added: number; duplicates: number; ids?: string[]; newIDs?: string[]; errors: {message: string; token?: string}[]}
 
 declare global {
   interface Window {

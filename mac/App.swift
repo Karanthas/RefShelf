@@ -62,10 +62,12 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
     nonisolated(unsafe) private var openError: String?
 
     static func main() {
+        #if !DESKTOP_ONLY
         if let mode = CommandLine.arguments.dropFirst().first, ["--cli", "--mcp"].contains(mode) {
             runAgent(mcp: mode == "--mcp", storage: storage)
             return
         }
+        #endif
         let app = NSApplication.shared
         let delegate = App()
         app.delegate = delegate
@@ -378,7 +380,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
         case "attachReference":
             urls = pick(op)
             if urls.isEmpty { return reply(false, nil) }
-        case "lookupReference", "downloadReference":
+        case "lookupReference", "lookupFields", "downloadReference":
             networkImport(op, args, reply)
             return
         case "drop":
@@ -388,7 +390,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
         case "newLibrary" where args["useDefault"] as? Bool == true:
             urls = [storage.defaultRoot]
         case "import", "export", "bibBind", "markdown", "json", "backup", "restore", "newLibrary", "openLibrary", "migrateLibrary":
-            urls = pick(op)
+            urls = pick(op == "import" && args["versionOf"] is String ? "attachReference" : op)
             if urls.isEmpty { return reply(NSNull(), nil) }
         default: break
         }
@@ -524,23 +526,27 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
             do {
                 guard requestGeneration == generation, !switching else { throw Problem("文献库已切换") }
                 let (db, row): (Library,JSON) = try await inLibrary { lib in
-                    (lib, try op == "lookupReference" ? lib.queuedReference(token) : lib.load(id))
+                    if op == "lookupFields" { return (lib, args) }
+                    return (lib, try op == "lookupReference" ? lib.queuedReference(token) : lib.load(id))
                 }
-                if op == "lookupReference" {
+                if op != "downloadReference" {
                     guard let provider = row["provider"] as? String, let identifier = row["identifier"] as? String
                     else { throw Problem("请先更正标识符") }
                     let start = max(Date(), nextQuery[provider] ?? .distantPast)
                     nextQuery[provider] = start.addingTimeInterval(provider == "arxiv" ? 3.1 : 0.4)
                     if start.timeIntervalSinceNow > 0 { try await Task.sleep(for:.seconds(start.timeIntervalSinceNow)) }
                     try await inLibrary { lib in
-                        guard db === lib, try lib.queuedReference(token)["revision"] as? String == row["revision"] as? String
-                        else { throw Problem("待查条目已变化") }
+                        guard db === lib else { throw Problem("文献库已切换") }
+                        if op == "lookupReference", try lib.queuedReference(token)["revision"] as? String != row["revision"] as? String {
+                            throw Problem("待查条目已变化")
+                        }
                     }
                     let result: Result<JSON,Error>
                     do { result = .success(try await lookupReference(provider:provider, identifier:identifier)) }
                     catch { result = .failure(error) }
                     let updated = try await inLibrary { lib in
                         guard db === lib else { throw Problem("文献库已切换") }
+                        if op == "lookupFields" { return try result.get() }
                         return try lib.finishLookup(row,result:result)
                     }
                     reply(updated,nil)
@@ -637,6 +643,9 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
         switch op {
         case "showLibrary": return lib.root
         case "snapshot": return try lib.snapshot()
+        case "metadataDetail": return try lib.metadataDetail(args)
+        case "saveMetadata": return try lib.saveMetadata(args)
+        case "undoMetadata": return try lib.undoMetadata(args)
         case "bibSync":
             let links = try projectBib.list(library: lib.root)
             if links.isEmpty { return links }
@@ -691,11 +700,16 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
         case "import", "drop", "retryImport":
             let report = try op == "retryImport"
                 ? lib.retryImport(args["token"] as? String ?? "")
-                : lib.importPDFs(urls, project: args["project"] as? String)
+                : lib.importPDFs(urls, project: args["project"] as? String, versionOf: args["versionOf"] as? String)
             scheduleIndex()
             return report
         case "original", "reveal": return try lib.file(id)
-        case "pdf": return try Data(contentsOf: lib.file(id), options: .mappedIfSafe).base64EncodedString()
+        case "pdf":
+            if let expected = args["hash"] as? String,
+               try lib.run("SELECT 1 FROM papers WHERE id=? AND hash=? AND trashed=0", [id, expected]).isEmpty {
+                throw Problem("附件已变化")
+            }
+            return try Data(contentsOf: lib.file(id), options: .mappedIfSafe).base64EncodedString()
         case "thumbnail":
             guard let doc = PDFDocument(url: try lib.file(id)), let page = doc.page(at: 0),
                   let bytes = page.thumbnail(of: NSSize(width: 330, height: 420), for: .cropBox).tiffRepresentation,
@@ -745,6 +759,10 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
             let truncated = hits.count > maximum
             if truncated { hits.removeLast(hits.count - maximum) }
             return ["items": hits, "truncated": truncated]
+        case "indexPage":
+            guard let hash = args["hash"] as? String, !hash.isEmpty,
+                  let data = try cachedPage(lib, id: id, hash: hash, page: page) else { return NSNull() }
+            return data
         case "page":
             let data = try indexedPage(lib, id: id, page: page)
             if data["pending"] as? Bool == true { preferred = (id, page); scheduleIndex() }

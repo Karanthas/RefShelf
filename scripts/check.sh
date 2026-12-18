@@ -5,9 +5,16 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 sources=(scripts/Check.swift)
 flags=(-swift-version 5)
+if [[ "${REFSHELF_AGENT:-1}" == 0 ]]; then flags+=(-D DESKTOP_ONLY); fi
 input="$work"
 agent_sources=(mac/Index.swift mac/Agent.swift mac/AgentChanges.swift mac/Evidence.swift)
-if [[ "${1:-}" == maintenance ]]; then
+if [[ "${REFSHELF_AGENT:-1}" == 0 && ("${1:-}" == agent || "${1:-}" == import) ]]; then
+  echo "该检查需要启用 Agent 兼容构建。" >&2
+  exit 2
+elif [[ "${1:-}" == metadata ]]; then
+  flags+=(-D IMPORT_CHECK)
+  sources+=(scripts/MetadataCheck.swift)
+elif [[ "${1:-}" == maintenance ]]; then
   sources=(mac/Maintenance.swift scripts/MaintenanceCheck.swift)
 elif [[ "${1:-}" == bib ]]; then
   sources=(mac/ProjectBib.swift scripts/ProjectBibCheck.swift)

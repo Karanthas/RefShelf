@@ -393,7 +393,8 @@ pub fn uninstall(
             && !system::overlap(&app.canonicalize()?, &base.canonicalize()?),
         "无法验证当前程序目录"
     );
-    let input = json!({"app":display_path(&app),"libraries":libraries,"version":CURRENT,"parent":std::process::id()});
+    let input = json!({"app":display_path(&app),"libraries":libraries,"version":CURRENT,
+        "agentEnabled":cfg!(feature="agent"),"parent":std::process::id()});
     let mut cmd = system::powershell(include_str!("../../uninstall.ps1"))?;
     let mut child = cmd
         .current_dir(base)

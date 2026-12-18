@@ -12,6 +12,7 @@ fn pdf() -> Vec<u8> {
 #[test]
 fn migration_retains_original_and_reopens_verified_copy() -> anyhow::Result<()> {
     use refshelf::{attachment::Attachment, desktop::Desktop, library_path, system};
+    #[cfg(feature = "agent")]
     use std::{
         io::{BufRead, BufReader, Write},
         process::{Command, Stdio},
@@ -52,20 +53,24 @@ fn migration_retains_original_and_reopens_verified_copy() -> anyhow::Result<()> 
         }]})
         .to_string(),
     )?;
-    let mut command = Command::new(env!("CARGO_BIN_EXE_refshelf-agent"));
-    command
-        .env("LOCALAPPDATA", tmp.path())
-        .arg("--cli")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped());
-    let mut agent = command.spawn()?;
-    let mut responses = BufReader::new(agent.stdout.take().unwrap()).lines();
-    let request_line = json!({"op":"end"});
-    writeln!(agent.stdin.as_mut().unwrap(), "{request_line}")?;
-    assert_eq!(
-        responses.next().unwrap()?,
-        json!({"ended":true}).to_string()
-    );
+    #[cfg(feature = "agent")]
+    let (mut command, mut agent, mut responses, request_line) = {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_refshelf-agent"));
+        command
+            .env("LOCALAPPDATA", tmp.path())
+            .arg("--cli")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        let mut agent = command.spawn()?;
+        let mut responses = BufReader::new(agent.stdout.take().unwrap()).lines();
+        let request_line = json!({"op":"end"});
+        writeln!(agent.stdin.as_mut().unwrap(), "{request_line}")?;
+        assert_eq!(
+            responses.next().unwrap()?,
+            json!({"ended":true}).to_string()
+        );
+        (command, agent, responses, request_line)
+    };
     let mut app = Desktop::new(base.to_owned(), false, file.clone());
     let ticket = app.call(&json!({"op":"pdfTicket","id":id,"hash":hash}))?;
     let request = format!("{}/0/4", ticket["token"].as_str().unwrap());
@@ -83,23 +88,29 @@ fn migration_retains_original_and_reopens_verified_copy() -> anyhow::Result<()> 
     fs::remove_file(conflict)?;
     let snapshot = app.open_selected(&target, "migrateLibrary", None);
     assert!(snapshot.is_ok(), "migration failed: {snapshot:?}");
-    assert_eq!(snapshot?["papers"][0]["marks"][0]["note"], "核对");
-    assert!(file.read(&request).is_none() && !grant.exists());
+    let snapshot = snapshot?;
+    assert_eq!(snapshot["agentEnabled"], cfg!(feature = "agent"));
+    assert_eq!(snapshot["papers"][0]["marks"][0]["note"], "核对");
+    assert!(file.read(&request).is_none());
+    assert_eq!(grant.exists(), !cfg!(feature = "agent"));
     drop(app);
-    writeln!(agent.stdin.take().unwrap(), "{request_line}")?;
-    let response = responses.next().unwrap()?;
-    agent.wait()?;
-    assert!(
-        response.contains("文献库已切换"),
-        "old CLI session still active: {response}"
-    );
-    let mut fresh = command.spawn()?;
-    writeln!(fresh.stdin.take().unwrap(), "{request_line}")?;
-    let output = fresh.wait_with_output()?;
-    assert_eq!(
-        String::from_utf8(output.stdout)?.trim(),
-        json!({"ended":true}).to_string()
-    );
+    #[cfg(feature = "agent")]
+    {
+        writeln!(agent.stdin.take().unwrap(), "{request_line}")?;
+        let response = responses.next().unwrap()?;
+        agent.wait()?;
+        assert!(
+            response.contains("文献库已切换"),
+            "old CLI session still active: {response}"
+        );
+        let mut fresh = command.spawn()?;
+        writeln!(fresh.stdin.take().unwrap(), "{request_line}")?;
+        let output = fresh.wait_with_output()?;
+        assert_eq!(
+            String::from_utf8(output.stdout)?.trim(),
+            json!({"ended":true}).to_string()
+        );
+    }
     let mut reopened = Desktop::new(base.to_owned(), false, file);
     let info = reopened.call(&json!({"op":"storageInfo"}))?;
     assert_eq!(info["path"], system::display_path(&target.canonicalize()?));

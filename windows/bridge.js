@@ -159,6 +159,12 @@
     const expected = generation
     const [{parseReferences}, {metadataRequest, parseMetadata}] = await referenceModules
     current(expected)
+    if (message.op === 'lookupFields') {
+      const request = metadataRequest({provider:message.provider, identifier:message.identifier})
+      const response = await invoke({op:'lookupMetadata', url:request.url})
+      current(expected)
+      return parseMetadata(request, response)
+    }
     if (message.op === 'importReferences') {
       const sources = message.text === undefined
         ? await invoke({op:'readBibliographies'})
@@ -234,7 +240,7 @@
       catch { await invoke(message) }
       return null
     }
-    if (['importReferences','retryReference','lookupReference'].includes(message.op))
+    if (['importReferences','retryReference','lookupReference','lookupFields'].includes(message.op))
       return referenceCall(message)
     return invoke(message)
   }

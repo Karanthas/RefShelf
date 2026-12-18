@@ -26,7 +26,13 @@ fn paper_version(store: &Store, id: &str) -> Result<(String, i64, u32)> {
     ))
 }
 
-fn run_document<F>(store: &Store, id: &str, first: u32, check: F) -> Result<()>
+fn run_document<F>(
+    store: &Store,
+    id: &str,
+    first: u32,
+    check: F,
+    priority: &Mutex<Request>,
+) -> Result<()>
 where
     F: Fn() -> Result<()>,
 {
@@ -41,7 +47,22 @@ where
         ensure!(current.0 == hash && current.1 == version, CHANGED);
         Ok(())
     };
-    match index::ensure_pages(store, id, &requested, guarded) {
+    // Idle poll requests for the page just written or about to start coalesce here.
+    // Only stop, pause and version guards can interrupt an in-flight extraction.
+    let mut previous = 0;
+    let before_page = |page| {
+        let mut request = priority.lock().unwrap();
+        if let Some((paper, wanted)) = request.as_ref() {
+            ensure!(
+                paper == id && (*wanted == previous || *wanted == page),
+                PRIORITY
+            );
+            *request = None;
+        }
+        previous = page;
+        Ok(())
+    };
+    match index::process_pages(store, id, &requested, guarded, before_page) {
         Ok(()) => Ok(()),
         Err(error)
             if matches!(
@@ -104,10 +125,9 @@ impl Queue {
                         |row| row.get(0),
                     )?;
                     ensure!(paused != "1", PAUSED);
-                    ensure!(priority.lock().unwrap().is_none(), PRIORITY);
                     Ok(())
                 };
-                run_document(store, &id, page, check)?;
+                run_document(store, &id, page, check, &priority)?;
                 Ok(true)
             };
             let mut store = None;
@@ -151,10 +171,15 @@ impl Queue {
         self.failure.lock().unwrap().clone()
     }
     pub fn prefer(&self, id: &str, page: u32) {
-        *self.preferred.lock().unwrap() = Some((id.into(), page));
-        if let Some(tx) = &self.tx {
-            let _ = tx.send(());
+        let mut pending = self.preferred.lock().unwrap();
+        if pending
+            .as_ref()
+            .is_some_and(|(paper, p)| paper == id && *p == page)
+        {
+            return;
         }
+        *pending = Some((id.into(), page));
+        self.wake();
     }
     pub fn wake(&self) {
         if let Some(tx) = &self.tx {
@@ -195,7 +220,7 @@ mod tests {
         }
         let first = index::call(&store, "nextPage", &json!({}))?;
         let first_id = first["id"].as_str().unwrap().to_owned();
-        assert!(run_document(&store, &first_id, 1, || Ok(())).is_ok());
+        assert!(run_document(&store, &first_id, 1, || Ok(()), &Mutex::default()).is_ok());
         let next = index::call(&store, "nextPage", &json!({}))?;
         assert_ne!(next["id"], first_id);
         assert_eq!(index::call(&store, "progress", &json!({}))?["failed"], 2);

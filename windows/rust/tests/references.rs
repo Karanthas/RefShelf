@@ -4,6 +4,31 @@ use serde_json::json;
 use tempfile::tempdir;
 
 #[test]
+fn same_batch_doi() -> anyhow::Result<()> {
+    let root = tempdir()?;
+    let store = Store::open(&root.path().join("Library"), true)?;
+    let ris = "TY  - JOUR\nTI  - Evidence\nDO  - 10.1000/example\nER  - \n".repeat(2);
+    let parsed = std::process::Command::new("node")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["--input-type=module","-e",
+            "import {parseReferences} from '../parse-bib.js'; console.log(JSON.stringify(parseReferences(process.argv[1], 'ris')))", &ris])
+        .output()?;
+    assert!(
+        parsed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&parsed.stderr)
+    );
+    let rows = references::stage(&store, serde_json::from_slice(&parsed.stdout)?, "", None)?;
+    assert_eq!(rows[1]["duplicate"], rows[0]["token"]);
+    let result = references::call(&store, "commitReferences", &json!({"items":rows}))?;
+    assert_eq!(result["added"], 1);
+    assert_eq!(result["duplicates"], 1);
+    assert_eq!(result["newIDs"], json!([rows[0]["token"]]));
+    assert_eq!(result["ids"], result["newIDs"]);
+    Ok(())
+}
+
+#[test]
 fn stages_commits_exposes_and_undoes_reference() -> anyhow::Result<()> {
     let root = tempdir()?;
     let store = Store::open(&root.path().join("Library"), true)?;

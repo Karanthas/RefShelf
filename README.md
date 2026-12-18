@@ -4,7 +4,7 @@
 
 RefShelf is a local reference manager and PDF reader for macOS and Windows. Save passages from several papers in one project. Each excerpt links back to its page, so you can check the wording before citing the paper in Word or LaTeX.
 
-[Latest public GitHub release](https://github.com/Karanthas/RefShelf/releases/latest) · [What's new in v1.2.2](RELEASE_NOTES_v1.2.2.md) · [Installation and recovery](INSTALL.txt) · [中文快速指南](README.zh-CN.md)
+[Latest public GitHub release](https://github.com/Karanthas/RefShelf/releases/latest) · [What's new in v1.3.0](RELEASE_NOTES_v1.3.0.md) · [Installation and recovery](INSTALL.txt) · [中文快速指南](README.zh-CN.md)
 
 **The app uses Simplified Chinese.** This guide includes the labels you'll see on screen.
 
@@ -18,16 +18,20 @@ In this example, 复制摘录 (Copy excerpts) copies three passages with their s
 
 ## Install RefShelf
 
-If you're upgrading, [back up your library](#back-up-and-restore-a-library) and save your Word documents and `.bib` files separately. Quit RefShelf and all running RefShelf Agents. Choose one file for your platform. Published builds are on [GitHub Releases](https://github.com/Karanthas/RefShelf/releases). If you use an earlier version, install v1.2.2 manually. Update checks start with this version.
+**Before upgrading**, [back up your library](#back-up-and-restore-a-library), save Word documents and external `.bib` files separately, then quit RefShelf and any running Agents. Versions before 1.2.2 require a manual upgrade.
+
+Choose one v1.3.0 file for your computer. Both formats include CLI and MCP support. You can use the desktop app without running an Agent. Published packages are listed on [GitHub Releases](https://github.com/Karanthas/RefShelf/releases).
 
 | Computer | Installer | ZIP |
 | --- | --- | --- |
-| Apple Silicon, macOS 26 or later | `RefShelf-1.2.2-macOS-arm64.pkg` | `RefShelf-1.2.2-macOS-arm64.zip` |
-| Windows x64 with [WebView2 Evergreen](https://developer.microsoft.com/microsoft-edge/webview2/#download-section) | `RefShelf-1.2.2-Windows-x64.exe` | `RefShelf-1.2.2-Windows-x64.zip` |
+| Apple Silicon, macOS 26 or later | `RefShelf-1.3.0-macOS-arm64.pkg` | `RefShelf-1.3.0-macOS-arm64.zip` |
+| Windows x64 with [WebView2 Evergreen](https://developer.microsoft.com/microsoft-edge/webview2/#download-section) | `RefShelf-1.3.0-Windows-x64.exe` | `RefShelf-1.3.0-Windows-x64.zip` |
 
-On Mac, open the PKG or extract the ZIP and drag `RefShelf.app` to Applications. The app has an ad hoc signature and hasn't been notarized by Apple.
+On Mac, open the PKG or extract the ZIP and drag `RefShelf.app` to Applications. Both contain the same app (build 14). The app has an ad hoc signature, the PKG is unsigned and Apple hasn't notarized this build.
 
-On Windows, run the installer if you want browser capture and links back to PDF pages. For the ZIP, extract the entire folder and open `RefShelf.exe`. This unsigned build was cross-compiled on macOS and hasn't been tested on a Windows PC.
+On Windows, use the installer for browser capture and links back to PDF pages. For portable use, extract the ZIP to a fresh location, keep the entire `RefShelf` folder and open `RefShelf.exe`. The Windows packages were cross-compiled on macOS and are unsigned. Testing on a Windows PC is still pending.
+
+To check a download, compare its SHA-256 digest with the line for that filename in `SHA256SUMS.txt`. Use `shasum -a 256` on Mac or `Get-FileHash -Algorithm SHA256` in PowerShell followed by the file path.
 
 <details>
 <summary>Upgrading RefShelf on Windows</summary>
@@ -48,7 +52,7 @@ If you used the Windows v1.1.0 Agent to merge records, check the retained titles
 
 If you're opening an older library, RefShelf rebuilds its text index in the background. You can read during indexing, though search results may be incomplete.
 
-### Updates and removal in v1.2.2
+### Updates and removal
 
 Open 设置 (Settings) or use the library selection screen. RefShelf checks this repository’s latest stable GitHub release at startup. It sends no library contents. 检查更新 checks again, including versions you skipped.
 
@@ -60,10 +64,19 @@ Open 设置 (Settings) or use the library selection screen. RefShelf checks this
 
 1. Click **+** beside 项目 (Projects). Name the project and select it in the sidebar.
 2. Drag a PDF or folder into the window. RefShelf searches subfolders and copies PDFs into the library. Your originals stay where they are.
-3. Click **ⓘ** beside a title to check the details. List authors in publication order, separated by semicolons. Correcting an author or year later leaves the citation key unchanged.
-4. Open the paper. Select a sentence and choose 高亮 (Highlight) or the note icon. Click the note icon beside the project name to see that passage alongside others you've saved.
+3. Click a row to edit its details on the right. List authors in publication order, separated by semicolons. Correcting an author or year later leaves the citation key unchanged.
+4. Double-click the row or press Enter to open the PDF. Select a sentence and choose 高亮 (Highlight) or the note icon. Click the note icon beside the project name to see that passage alongside others you've saved.
 
 RefShelf compares file contents by SHA-256. Add the same PDF to a second project and both projects share one copy. If different PDFs have the same DOI, RefShelf keeps both and flags the possible duplicate for review.
+
+### Review an import
+
+Choose 查看本次导入 to see new and linked records. Click a column heading to sort, drag its divider to resize or double-click to reset. The column menu restores newest-first order and adds DOI, citation key and date. Filter by missing field or pending suggestions.
+
+- A spinner means work is in progress. An exclamation mark opens a review. The circular arrow retries one failed request. A check mark means you confirmed the record.
+- The globe and magnifier queries one row. The selection toolbar shows how many records qualify. Only the identifier goes to arXiv, Crossref (DOI) or PubMed (PMID) when you request a lookup. Importing a PDF, reopening the library and running 重新识别 (local recognition) make no metadata requests.
+- Review the proposed values and their sources. Select fields and choose 应用 (Apply) or 应用整批 (Apply batch). Manual edits, intentional blanks and confirmed records need an explicit selection. 撤销本次补全 undoes that batch while keeping later edits. In Word, use 刷新全部 (Refresh all).
+- Attach a PDF to a record without one to keep its citation key. Choose 添加新版本 for a different PDF of the same paper. Each linked version has its own key, file and annotations. BibTeX and BibLaTeX retain arXiv version suffixes.
 
 ### Add papers without a PDF
 
@@ -226,13 +239,13 @@ In v1.1.0 and earlier, click **…** beside the library name and choose 定位�
 2. Choose 从备份恢复副本 (Restore a copy), also available if the library won't open. Select the backup containing `library.sqlite` and `files`. Choose a new location outside both the library and the backup. Name a new folder on Mac or select another empty folder on Windows.
 3. RefShelf checks the database and PDF hashes before opening the copy. Check the library name and open a paper to verify its notes. If verification fails, keep the backup intact and try another complete snapshot. To switch back, open the original folder using the command in the table.
 
-Keep the whole backup together. The database contains your references, projects, tags, notes and citation keys. The `files` folder holds the PDFs your annotations point to. Replacing a PDF breaks the hash check. Older `library.sqlite-before-import-…` files contain only the database.
+Keep the whole backup together. The database contains your references, projects, tags, notes and citation keys. The `files` folder holds the PDFs your annotations point to. Replacing a PDF breaks the hash check. Upgrade snapshots named `library.sqlite-before-import-…` or `library.sqlite-before-metadata-…` contain only the database.
 
 Save Word documents and exported bibliographies separately. Set up automatic bibliography updates again for the restored library. On Mac, reading positions and zoom levels live in preferences. The Mac app can also reopen a Paper Reader library and handle `paperreader://` links. The Windows system uninstaller keeps your libraries.
 
 ## Use the CLI or an MCP client
 
-The command-line interface (CLI) and Model Context Protocol (MCP) server use the last library you opened. Add a paper to a project first. You can close the reader, but stay logged in to approve each task on the desktop.
+The default compatibility build includes the command-line interface (CLI) and Model Context Protocol (MCP) server. Both use the last library you opened. Add a paper to a project first. You can close the reader, but stay logged in to approve each task on the desktop.
 
 Each approval covers one project for up to ten minutes. Check the papers and permissions in the dialog before granting access. A client can forward the text it receives to a model.
 
@@ -347,6 +360,14 @@ To audit or undo a change, approve the original project and the required permiss
 
 Both apps use [Glisse](https://github.com/0kzh/glisse), React and PDF.js. On Mac, a Swift host loads the interface in a WKWebView. The Windows app runs in WebView2. Its Rust desktop host and Agent share SQLite, PDFium and Tesseract.
 
+### Choose a build
+
+The default build preserves CLI and MCP paths, approvals and revocation. The desktop-only build omits the Agent and its menu. Both builds use the same local library, reader and citation tools.
+
+- Mac shell — `REFSHELF_AGENT=0 npm run build`
+- Windows PowerShell — set `$env:REFSHELF_AGENT="0"` before `npm run release:windows`. Use `npm run check:windows:desktop` for the matching checks.
+- Cargo — add `--no-default-features --bin RefShelf` to the native build.
+
 ### Build and open the app
 
 Use Node.js 24, npm and Xcode with the macOS 26 SDK. Run these commands from the project root on an Apple Silicon Mac.
@@ -377,10 +398,10 @@ npm run release:windows
 
 The [Windows packaging script](scripts/windows-release.mjs) produces the native installer and ZIP. `npm run check:windows` runs the core Rust tests and the frontend bridge checks. Cross-builds do not launch or verify the Windows executables.
 
-| Target | Output directory for v1.2.2 |
+| Target | Output directory for v1.3.0 |
 | --- | --- |
-| macOS | `build/release/v1.2.2/` |
-| Windows native | `build/release/v1.2.2-windows-native/` |
+| macOS | `build/release/v1.3.0/` |
+| Windows native | `build/release/v1.3.0-windows-native/` |
 
 Each directory contains the installer, app ZIP, connector ZIP, `INSTALL.txt` and `SHA256SUMS.txt`. Both scripts stop if the output directory already exists. Neither publishes to GitHub.
 

@@ -43,6 +43,14 @@ assert.equal(imported[0].title, 'Bridge')
 assert.equal(host.calls.at(-1).message.op, 'stageReferences')
 await call({op:'ready'})
 
+const lookupStart = host.calls.length
+const fields = await call({op:'lookupFields', provider:'doi', identifier:'10.1234/bridge', title:'private'})
+assert.equal(fields.origin, 'Crossref')
+assert.equal(fields.title, 'Bridge')
+assert.deepEqual(host.calls.slice(lookupStart).map(f=>f.message), [
+  {op:'lookupMetadata',url:'https://api.crossref.org/works/10.1234%2Fbridge'},
+])
+
 const paperImport = new Promise((resolve) => window.addEventListener('paperimport', (event) => resolve(event.detail), {once:true}))
 host.dispatchEvent(new MessageEvent('message', {data:{event:'webLink', generation:0, detail:'refshelf://import?title=Web&url=https%3A%2F%2Fexample.org%2Fpaper'}}))
 assert.equal((await paperImport)[0].title, 'Web')

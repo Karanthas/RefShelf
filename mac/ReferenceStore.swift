@@ -1,6 +1,8 @@
 import Foundation
 
-let referenceFields = ["origin","url","pdfURL","otherURLs","otherPDFURLs","arxiv","pmid","originalKey","referenceID","relatedID"]
+let referenceFields = ["origin","url","pdfURL","otherURLs","otherPDFURLs","arxiv","pmid","originalKey","referenceID","relatedID",
+                       "fieldSources","fieldRevisions","confirmed","evidence","versions"]
+let metadataFields = ["title","authors","year","journal","doi","arxiv","pmid"]
 private let bibliography = ["title","authors","year","journal","doi"]
 private let fieldNames = ["题名","作者","年份","期刊","DOI"]
 
@@ -27,8 +29,7 @@ private func referenceTitle(_ row: JSON) -> String {
 
 // An arXiv version stays distinct even when its metadata includes the journal DOI.
 private func identities(_ row: JSON) -> [String] {
-    let arxiv = value(row, "arxiv").lowercased()
-    if !arxiv.isEmpty { return ["arxiv:" + arxiv] }
+    if let arxiv = normalizedIdentifier(value(row, "arxiv"), provider:"arxiv") { return ["arxiv:" + arxiv] }
     var ids: [String] = []
     if let doi = normalizedIdentifier(value(row,"doi"), provider:"doi") { ids.append("doi:" + doi) }
     if let pmid = normalizedIdentifier(value(row,"pmid"), provider:"pmid") { ids.append("pmid:" + pmid) }
@@ -38,14 +39,14 @@ private func identities(_ row: JSON) -> [String] {
 
 private struct ReferenceCatalog {
     var keys = Set<String>()
-    var records = [String: JSON]()
+    var records = [String: [String:JSON]]()
     var titles = [String: JSON]()
     var versions = [String: JSON]()
 
     mutating func include(_ paper: JSON) {
         keys.insert(value(paper,"key"))
         if paper["trashed"] as? Bool == true { return }
-        for id in identities(paper) { records[id] = paper }
+        for id in identities(paper) { records[id, default:[:]][value(paper,"id")] = paper }
         let title = referenceTitle(paper)
         if !title.isEmpty { titles[title] = paper }
         for name in ["doi","arxiv"] {
@@ -56,7 +57,18 @@ private struct ReferenceCatalog {
     }
 
     func duplicate(_ row: JSON) -> JSON? {
-        identities(row).compactMap { records[$0] }.first
+        var matches = [String:JSON]()
+        for identity in identities(row) {
+            for (id, paper) in records[identity] ?? [:] {
+                let conflicts = ["doi","pmid"].contains { field in
+                    guard let incoming = normalizedIdentifier(value(row,field), provider:field),
+                          let existing = normalizedIdentifier(value(paper,field), provider:field) else { return false }
+                    return incoming != existing
+                }
+                if !conflicts { matches[id] = paper }
+            }
+        }
+        return matches.count == 1 ? matches.values.first : nil
     }
 
     mutating func preview(_ input: JSON) -> JSON {
@@ -83,9 +95,13 @@ private struct ReferenceCatalog {
         }
 
         let preprint = value(row,"arxiv").lowercased().replacingOccurrences(of:#"v\d+$"#, with:"", options:.regularExpression)
-        if let related = versions[value(row,"doi").lowercased()] ?? versions[preprint] ?? titles[referenceTitle(row)] {
+        let sameDOI = versions[value(row,"doi").lowercased()]
+        if let related = versions[preprint] ?? sameDOI ?? titles[referenceTitle(row)] {
             row["related"] = related["title"]
             row["relatedID"] = related["id"]
+            if versions[preprint] != nil || (sameDOI != nil && value(related,"arxiv").isEmpty != preprint.isEmpty) {
+                row["versionOf"] = related["id"]
+            }
         }
         let author = value(row,"authors").split(separator:";").first?.split(separator:",").first?.split(separator:" ").last
         let prefix = (author.map(String.init) ?? value(row,"title")).filter { $0.isASCII && $0.isLetter }.prefix(22)
@@ -226,7 +242,7 @@ extension Library {
     }
 
     func commitReferences(_ items: [JSON], project: String?) throws -> JSON {
-        var added = 0, duplicates = 0, errors = [JSON]()
+        var ids = [String](), newIDs = [String](), duplicates = 0, errors = [JSON]()
         try run("BEGIN IMMEDIATE")
         do {
             var index = try catalog()
@@ -245,11 +261,12 @@ extension Library {
                 }
                 let key = value(row,"key")
                 let match = index.duplicate(row)
+                let expected = value(row,"duplicate")
                 if match?["id"] as? String != row["duplicate"] as? String ||
-                   match?["version"] as? Int != row["expectedVersion"] as? Int ||
+                   (!ids.contains(expected) && match?["version"] as? Int != row["expectedVersion"] as? Int) ||
                    (match == nil && index.keys.contains(key)) {
                     var updated = row
-                    for name in ["duplicate","expectedVersion","related","relatedID","differences","keyConflict"] { updated[name] = nil }
+                    for name in ["duplicate","expectedVersion","related","relatedID","versionOf","differences","keyConflict"] { updated[name] = nil }
                     updated["key"] = row["originalKey"]
                     var recomputed = index
                     updated = recomputed.preview(updated)
@@ -278,16 +295,26 @@ extension Library {
                         else { links.append(incoming); paper[others] = links }
                         changed = true
                     }
-                    for field in ["pmid","origin"] where value(paper,field).isEmpty && !value(row,field).isEmpty {
-                        paper[field] = row[field]
+                    if value(paper,"origin").isEmpty && !value(row,"origin").isEmpty {
+                        paper["origin"] = row["origin"]
                         changed = true
                     }
                     if changed { index.include(try save(paper,actor:"desktop:import")) }
+                    if !ids.contains(id) { ids.append(id) }
                     duplicates += 1
                 } else {
                     guard validCitationKey(key), UUID(uuidString: token) != nil else { throw Problem("无效引用键") }
                     var data = row.filter { referenceFields.contains($0.key) }
                     for name in bibliography { data[name] = value(row,name) }
+                    let source = value(row,"origin")
+                    data["fieldSources"] = Dictionary(uniqueKeysWithValues: metadataFields.compactMap {
+                        value(row,$0).isEmpty ? nil : ($0, source)
+                    })
+                    let parent = value(row,"versionOf")
+                    if !parent.isEmpty, try !run("SELECT 1 FROM papers WHERE id=? AND trashed=0", [parent]).isEmpty {
+                        data["versions"] = [parent]
+                        data["relatedID"] = nil
+                    }
                     data["favorite"] = false
                     data["needsReview"] = (row["missing"] as? [String])?.isEmpty == false || row["related"] != nil
                     data["projects"] = destination.isEmpty ? [] : [destination]
@@ -302,8 +329,13 @@ extension Library {
                         try run("INSERT INTO reference_keys(id,original,proposed,actor,created,version) VALUES(?,?,?,'desktop:import',?,1)",
                                 [token,value(row,"originalKey"),key,now])
                     }
+                    if data["versions"] != nil {
+                        try linkVersion(token, to: parent)
+                        index.include(try load(parent))
+                    }
                     index.include(try load(token))
-                    added += 1
+                    ids.append(token)
+                    newIDs.append(token)
                 }
                 try run("DELETE FROM reference_queue WHERE token=?", [token])
             }
@@ -311,7 +343,7 @@ extension Library {
             for item in items where !errors.contains(where: { value($0,"token") == value(item,"token") }) {
                 webPreviews[value(item,"token")] = nil
             }
-            return ["added":added,"duplicates":duplicates,"errors":errors]
+            return ["added":newIDs.count,"duplicates":duplicates,"errors":errors,"ids":ids,"newIDs":newIDs]
         } catch { _ = try? run("ROLLBACK"); throw error }
     }
 

@@ -167,13 +167,15 @@ struct ImportPDF {
 // The app serializes access to this connection, including each page of background work.
 final class Library {
     let root: URL
+    let libraryID = UUID().uuidString
     var generation = ""
     private let db: OpaquePointer
     private let fm = FileManager.default
     var webPreviews = [String: JSON]()
     var files: URL { root.appendingPathComponent("files", isDirectory: true) }
     private var verified: [String: Date] = [:]
-    private var failedImports: [String: (url: URL, project: String?)] = [:]
+    private var failedImports: [String: (url: URL, project: String?, versionOf: String?)] = [:]
+    private var newPDFs = Set<String>()
 
     // SQLite NOFOLLOW rejects even system aliases such as /var -> /private/var.
     static func directory(_ url: URL) throws -> URL {
@@ -252,7 +254,7 @@ final class Library {
             try run("PRAGMA user_version = 1")
             try run("COMMIT")
         }
-        if try run("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='reference_queue'").isEmpty {
+        if try run("SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('reference_queue','metadata_batches')").count != 2 {
             if version == 1, try !run("SELECT 1 FROM papers LIMIT 1").isEmpty {
                 // Immutable PDFs are unchanged. Keep a standalone pre-upgrade SQLite snapshot beside the database.
                 let backup = self.root.appendingPathComponent("library.sqlite-before-import-" + UUID().uuidString)
@@ -261,6 +263,11 @@ final class Library {
             try run("BEGIN IMMEDIATE")
             do {
                 try run("CREATE TABLE IF NOT EXISTS reference_queue(token TEXT PRIMARY KEY, payload TEXT NOT NULL)")
+                try run("""
+                    CREATE TABLE IF NOT EXISTS metadata_batches(
+                        batch TEXT PRIMARY KEY, actor TEXT NOT NULL, created REAL NOT NULL,
+                        changes TEXT NOT NULL, undone REAL)
+                    """)
                 try run("""
                     CREATE TABLE IF NOT EXISTS reference_keys(
                         id TEXT PRIMARY KEY REFERENCES papers(id), original TEXT NOT NULL, proposed TEXT NOT NULL,
@@ -369,7 +376,10 @@ final class Library {
     }
 
     func snapshot() throws -> JSON {
-        var papers = try run("SELECT * FROM papers ORDER BY created DESC, id").map(paper)
+        var papers = try run("""
+            SELECT id,hash,key,pages,created,version,trashed,json_remove(data,'$.evidence','$.fieldRevisions') AS data
+            FROM papers ORDER BY created DESC, id
+            """).map(paper)
         let drafts = try run("SELECT id,token,proposal FROM drafts ORDER BY created")
         let byID = Dictionary(grouping: drafts) { $0["id"] as? String ?? "" }
         for i in papers.indices {
@@ -402,8 +412,11 @@ final class Library {
             for group in groups.values where group.count > 1 {
                 for i in group where papers[i]["related"] == nil {
                     let id = papers[i]["id"] as? String ?? ""
-                    let others = group.compactMap { papers[$0]["id"] as? String }.filter { (merged[$0] ?? $0) != (merged[id] ?? id) }
-                    papers[i]["related"] = Array(others.prefix(10))
+                    let versions = papers[i]["versions"] as? [String] ?? []
+                    let others = group.compactMap { papers[$0]["id"] as? String }.filter {
+                        (merged[$0] ?? $0) != (merged[id] ?? id) && !versions.contains($0)
+                    }
+                    if !others.isEmpty { papers[i]["related"] = Array(others.prefix(10)) }
                 }
             }
         }
@@ -420,7 +433,15 @@ final class Library {
             }
         }
         let projects = try run("SELECT name FROM projects ORDER BY name COLLATE NOCASE")
-        return ["name": root.lastPathComponent, "papers": papers, "pending": try pendingReferences(), "projects": projects.compactMap { $0["name"] as? String }]
+        var result: JSON = ["name": root.lastPathComponent, "papers": papers, "pending": try pendingReferences(),
+                            "libraryID": libraryID, "projects": projects.compactMap { $0["name"] as? String }]
+        #if DESKTOP_ONLY
+        result["agentEnabled"] = false
+        #else
+        result["agentEnabled"] = true
+        #endif
+        result["undoBatch"] = try run("SELECT batch FROM metadata_batches WHERE actor='desktop:metadata' AND undone IS NULL ORDER BY rowid DESC LIMIT 1").first?["batch"]
+        return result
     }
 
     func addProject(_ name: String) throws {
@@ -443,7 +464,8 @@ final class Library {
               let marks = input["marks"] as? [JSON] else { throw Problem("书目字段不完整") }
         guard let hash = current["hash"] as? String, let pages = current["pages"] as? Int,
               proposal["hash"] as? String == hash else { throw Problem("附件版本已更改，请重新打开。") }
-        let source = actor == "desktop:import" ? input : current
+        let metadataWrite = actor == "desktop:metadata" || actor == "desktop:undoMetadata"
+        let source = actor == "desktop:import" || metadataWrite ? input : current
         var data = source.filter { referenceFields.contains($0.key) }
         data["favorite"] = favorite
         data["marks"] = marks
@@ -452,7 +474,23 @@ final class Library {
             data[field] = value.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         guard data["title"] as? String != "" else { throw Problem("请填写题名") }
-        data["needsReview"] = input["needsReview"] as? Bool ?? current["needsReview"] as? Bool ?? false
+        data["needsReview"] = source["needsReview"] as? Bool ?? false
+        // Compatibility saves and conflict resolution must also invalidate an older undo.
+        if !metadataWrite {
+            for field in metadataFields where data[field] as? String != current[field] as? String {
+                var sources = data["fieldSources"] as? [String:String] ?? [:]
+                var revisions = data["fieldRevisions"] as? [String:Int] ?? [:]
+                var evidence = data["evidence"] as? JSON ?? [:]
+                sources[field] = actor == "desktop" ? (data[field] as? String == "" ? "cleared" : "manual") : actor
+                revisions[field] = version + 1
+                revisions["confirmed"] = version + 1
+                evidence[field] = nil
+                data["confirmed"] = false
+                data["fieldSources"] = sources
+                data["fieldRevisions"] = revisions
+                data["evidence"] = evidence
+            }
+        }
         data["tags"] = Array(Set(tags.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })).sorted()
         for name in Set(projects) {
             guard try !run("SELECT 1 FROM projects WHERE name = ?", [name]).isEmpty else {
@@ -490,6 +528,191 @@ final class Library {
             throw Problem("文献已被修改，请重新载入后核对。")
         }
         return try paper(row)
+    }
+
+    func metadataDetail(_ args: JSON) throws -> JSON {
+        guard args["libraryID"] as? String == libraryID, let id = args["id"] as? String else { throw Problem("文献库已切换") }
+        var result = try load(id)
+        guard result["trashed"] as? Bool == false else { throw Problem("文献已移入废纸篓") }
+        result["fieldRevisions"] = nil
+        return result
+    }
+
+    // Keep the audit independent of annotations, project membership and PDF contents.
+    private func metadataState(_ paper: JSON, fields: [String]) -> JSON {
+        var state: JSON = ["confirmed": paper["confirmed"] as? Bool ?? false, "needsReview": paper["needsReview"] as? Bool ?? false]
+        for key in fields { state[key] = paper[key] as? String ?? "" }
+        for key in ["fieldSources", "evidence", "fieldRevisions"] {
+            state[key] = (paper[key] as? JSON ?? [:]).filter { fields.contains($0.key) || $0.key == "confirmed" }
+        }
+        return state
+    }
+
+    func saveMetadata(_ args: JSON) throws -> JSON {
+        guard let mode = args["mode"] as? String, ["edit","confirm","auto","apply"].contains(mode),
+              let items = args["items"] as? [JSON], !items.isEmpty else { throw Problem("无效的题录操作") }
+        var results = [JSON](), changes = [JSON]()
+        try run("BEGIN IMMEDIATE")
+        do {
+            for item in items {
+                let id = item["id"] as? String ?? ""
+                do {
+                    guard args["libraryID"] as? String == libraryID, let version = item["version"] as? Int,
+                          let hash = item["hash"] as? String, let original = try? load(id),
+                          original["trashed"] as? Bool == false, original["version"] as? Int == version,
+                          original["hash"] as? String == hash else {
+                        results.append(["id":id, "status":"conflict", "message":"文献库、条目或附件已变化，请重新核对。"])
+                        continue
+                    }
+                    let supplied = item["fields"] as? JSON
+                    let fields = supplied ?? [:]
+                    guard supplied != nil || (mode == "confirm" && item["fields"] == nil),
+                          mode != "confirm" || fields.isEmpty, fields.keys.allSatisfy({
+                        metadataFields.contains($0) || (mode == "edit" && ["tags","projects"].contains($0))
+                    }) else { throw Problem("此字段不可修改") }
+                    let confirmed = original["confirmed"] as? Bool == true
+                    var paper = original, changed = [String]()
+                    var sources = original["fieldSources"] as? [String:String] ?? [:]
+                    var evidence = original["evidence"] as? JSON ?? [:]
+                    var revisions = original["fieldRevisions"] as? [String:Int] ?? [:]
+                    var dirty = false
+                    for (key, input) in fields {
+                        if key == "tags" || key == "projects" {
+                            guard let list = input as? [String] else { throw Problem("标签或项目无效") }
+                            if Set(list) != Set(original[key] as? [String] ?? []) { paper[key] = list; dirty = true }
+                            continue
+                        }
+                        guard let raw = input as? String, !raw.contains("\0"), raw.count <= (key == "title" ? 10000 : 4000)
+                        else { throw Problem("题录字段无效") }
+                        var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let old = original[key] as? String ?? ""
+                        if mode == "auto" {
+                            guard newPDFs.contains(id), !confirmed, !value.isEmpty,
+                                  sources[key] != "manual", sources[key] != "cleared",
+                                  old.isEmpty || (key == "title" && sources[key] == "filename") else { continue }
+                        }
+                        if !value.isEmpty && ["doi","arxiv","pmid"].contains(key) {
+                            guard let normalized = normalizedIdentifier(value, provider:key) else { throw Problem("标识符格式不正确") }
+                            value = normalized
+                        }
+                        guard old != value else { continue }
+                        let source = value.isEmpty ? "cleared" : mode == "edit" ? "manual" :
+                            (item["fieldSources"] as? [String:String])?[key] ?? ""
+                        guard !source.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty, source.utf8.count <= 256,
+                              !source.contains("\0") else { throw Problem("题录来源无效") }
+                        if mode == "auto", !(source.hasPrefix("pdf.") || source.hasPrefix("xmp.") || source == "ocr") {
+                            throw Problem("自动填写只允许使用本机识别结果")
+                        }
+                        sources[key] = source
+                        evidence[key] = nil
+                        if mode != "edit", !value.isEmpty, let raw = (item["evidence"] as? JSON)?[key] {
+                            guard let location = raw as? JSON, location.keys.allSatisfy({ ["page","box"].contains($0) }),
+                                  let page = location["page"] as? Int, page > 0, page <= (original["pages"] as? Int ?? 0)
+                            else { throw Problem("证据页码无效") }
+                            var checked: JSON = ["page":page]
+                            if let rawBox = location["box"] {
+                                guard let box = rawBox as? [Double], box.count == 4, box.allSatisfy({ (0...1).contains($0) }),
+                                      box[2] > 0, box[3] > 0, box[0]+box[2] <= 1.0001, box[1]+box[3] <= 1.0001
+                                else { throw Problem("证据位置无效") }
+                                checked["box"] = box
+                            }
+                            evidence[key] = checked
+                        }
+                        revisions[key] = version + 1
+                        paper[key] = value
+                        changed.append(key)
+                    }
+                    if mode == "confirm" && (!confirmed || original["needsReview"] as? Bool == true) {
+                        paper["confirmed"] = true
+                        paper["needsReview"] = false
+                        revisions["confirmed"] = version + 1
+                        dirty = true
+                    } else if !changed.isEmpty {
+                        paper["confirmed"] = false
+                        revisions["confirmed"] = version + 1
+                        dirty = true
+                    }
+                    guard dirty else { results.append(["id":id,"status":"unchanged"]); continue }
+                    paper["fieldSources"] = sources
+                    paper["fieldRevisions"] = revisions
+                    paper["evidence"] = evidence
+                    let saved = try save(paper, actor:"desktop:metadata")
+                    if mode == "apply" {
+                        changes.append(["id":id, "hash":hash, "before":metadataState(original, fields:changed),
+                                        "after":metadataState(saved, fields:changed)])
+                    }
+                    results.append(["id":id, "status":"saved"])
+                } catch { results.append(["id":id, "status":"failed", "message":error.localizedDescription]) }
+            }
+            var report: JSON = ["results":results]
+            if !changes.isEmpty {
+                let batch = UUID().uuidString
+                let payload = String(decoding: try JSONSerialization.data(withJSONObject: changes), as: UTF8.self)
+                try run("INSERT INTO metadata_batches(batch,actor,created,changes) VALUES(?,'desktop:metadata',?,?)",
+                        [batch, Date().timeIntervalSince1970, payload])
+                report["batch"] = batch
+            }
+            try run("COMMIT")
+            return report
+        } catch { _ = try? run("ROLLBACK"); throw error }
+    }
+
+    func undoMetadata(_ args: JSON) throws -> JSON {
+        guard args["libraryID"] as? String == libraryID, let batch = args["batch"] as? String else { throw Problem("文献库已切换") }
+        try run("BEGIN IMMEDIATE")
+        do {
+            guard let raw = try run("SELECT changes FROM metadata_batches WHERE batch=? AND actor='desktop:metadata' AND undone IS NULL", [batch]).first?["changes"] as? String,
+                  let changes = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [JSON] else { throw Problem("找不到可撤销的批次") }
+            var results = [JSON]()
+            for entry in changes {
+                guard let id = entry["id"] as? String, let before = entry["before"] as? JSON, let after = entry["after"] as? JSON
+                else { throw Problem("撤销记录损坏") }
+                guard var paper = try? load(id), paper["trashed"] as? Bool == false,
+                      paper["hash"] as? String == entry["hash"] as? String, let version = paper["version"] as? Int else {
+                    results.append(["id":id, "status":"conflict", "message":"条目或附件已变化"])
+                    continue
+                }
+                var sources = paper["fieldSources"] as? [String:String] ?? [:]
+                var evidence = paper["evidence"] as? JSON ?? [:]
+                var revisions = paper["fieldRevisions"] as? [String:Int] ?? [:]
+                let applied = after["fieldRevisions"] as? [String:Int] ?? [:]
+                let fields = metadataFields.filter { after[$0] != nil }
+                var skipped = [String]()
+                for key in fields {
+                    guard revisions[key] != nil, revisions[key] == applied[key],
+                          paper[key] as? String == after[key] as? String,
+                          sources[key] == (after["fieldSources"] as? [String:String])?[key],
+                          (evidence[key] as? NSDictionary) == ((after["evidence"] as? JSON)?[key] as? NSDictionary) else {
+                        skipped.append(key)
+                        continue
+                    }
+                    paper[key] = before[key]
+                    sources[key] = (before["fieldSources"] as? [String:String])?[key]
+                    evidence[key] = (before["evidence"] as? JSON)?[key]
+                    revisions[key] = version + 1
+                }
+                let changed = skipped.count < fields.count
+                if changed {
+                    if skipped.isEmpty && revisions["confirmed"] == applied["confirmed"] &&
+                        paper["confirmed"] as? Bool == after["confirmed"] as? Bool &&
+                        paper["needsReview"] as? Bool == after["needsReview"] as? Bool {
+                        paper["confirmed"] = before["confirmed"]
+                        paper["needsReview"] = before["needsReview"]
+                        revisions["confirmed"] = version + 1
+                    }
+                    paper["fieldSources"] = sources
+                    paper["fieldRevisions"] = revisions
+                    paper["evidence"] = evidence
+                    _ = try save(paper, actor:"desktop:undoMetadata")
+                }
+                var status: JSON = ["id":id, "status":changed ? "saved" : "conflict"]
+                if !skipped.isEmpty { status["message"] = "已保留后续修改 · " + skipped.joined(separator:"、") }
+                results.append(status)
+            }
+            try run("UPDATE metadata_batches SET undone=? WHERE batch=?", [Date().timeIntervalSince1970,batch])
+            try run("COMMIT")
+            return ["results":results]
+        } catch { _ = try? run("ROLLBACK"); throw error }
     }
 
     func resolveDraft(_ input: JSON, token: String) throws {
@@ -570,23 +793,28 @@ final class Library {
         return file
     }
 
-    func importPDFs(_ urls: [URL], project: String?) throws -> JSON {
+    func importPDFs(_ urls: [URL], project: String?, versionOf: String? = nil) throws -> JSON {
+        if let versionOf {
+            guard urls.count == 1, urls[0].pathExtension.lowercased() == "pdf",
+                  try urls[0].resourceValues(forKeys:[.isRegularFileKey]).isRegularFile == true,
+                  try load(versionOf)["trashed"] as? Bool == false else { throw Problem("请选择一份新版 PDF") }
+        }
         failedImports.removeAll()
-        return try collect(urls, project: project)
+        return try collect(urls, project: project, versionOf: versionOf)
     }
 
     func retryImport(_ token: String) throws -> JSON {
         guard let item = failedImports[token] else { throw Problem("请重新选择文件") }
-        let report = try collect([item.url], project: item.project)
+        let report = try collect([item.url], project: item.project, versionOf: item.versionOf)
         failedImports[token] = nil
         return report
     }
 
-    private func collect(_ urls: [URL], project: String?) throws -> JSON {
+    private func collect(_ urls: [URL], project: String?, versionOf: String?) throws -> JSON {
         if let project, try run("SELECT 1 FROM projects WHERE name = ?", [project]).isEmpty {
             throw Problem("未找到项目 · " + project)
         }
-        var added = 0, duplicates = 0, errors: [JSON] = []
+        var ids = [String](), newIDs = [String](), duplicates = 0, errors: [JSON] = []
         func visit(_ url: URL) {
             do {
                 let info = try url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isRegularFileKey])
@@ -598,20 +826,22 @@ final class Library {
                         autoreleasepool { visit(item) }
                     }
                 } else if info.isRegularFile == true, url.pathExtension.lowercased() == "pdf" {
-                    if try ingest(url, project: project) { added += 1 } else { duplicates += 1 }
+                    let (id, added) = try ingest(url, project: project, versionOf: versionOf)
+                    if added { newIDs.append(id); newPDFs.insert(id) } else { duplicates += 1 }
+                    if !ids.contains(id) { ids.append(id) }
                 }
             } catch {
                 let token = UUID().uuidString
-                failedImports[token] = (url, project)
+                failedImports[token] = (url, project, versionOf)
                 errors.append(["message": url.lastPathComponent + " · " + error.localizedDescription, "token": token])
             }
         }
         for url in urls { autoreleasepool { visit(url) } }
-        if added + duplicates == 0 && errors.isEmpty { errors.append(["message": "没有找到可收录的 PDF"]) }
-        return ["added": added, "duplicates": duplicates, "errors": errors]
+        if ids.isEmpty && errors.isEmpty { errors.append(["message": "没有找到可收录的 PDF"]) }
+        return ["added": newIDs.count, "duplicates": duplicates, "errors": errors, "ids": ids, "newIDs": newIDs]
     }
 
-    private func ingest(_ url: URL, project: String?) throws -> Bool {
+    private func ingest(_ url: URL, project: String?, versionOf: String?) throws -> (String, Bool) {
         let bytes = try Data(contentsOf: url)
         let hash = digest(bytes)
         if let id = try run("SELECT id FROM papers WHERE hash = ?", [hash]).first?["id"] as? String {
@@ -624,14 +854,42 @@ final class Library {
                     _ = try save(existing)
                 }
             }
-            return false
+            return (id, false)
         }
-        let pdf = try inspectPDF(url, project: project, bytes: bytes)
-        try insertPDF(pdf, id: UUID().uuidString, actor: "desktop")
-        return true
+        let pdf = try inspectPDF(url, project: project, bytes: bytes, registrationOnly: true)
+        let id = UUID().uuidString
+        if let versionOf {
+            try run("BEGIN IMMEDIATE")
+            var written = false
+            do {
+                try insertPDF(pdf, id: id, actor: "desktop", versionOf: versionOf)
+                written = true
+                try linkVersion(id, to: versionOf)
+                try run("COMMIT")
+            } catch {
+                _ = try? run("ROLLBACK")
+                if written { discardUncommittedPDF(id) }
+                throw error
+            }
+        } else {
+            try insertPDF(pdf, id: id, actor: "desktop")
+        }
+        return (id, true)
     }
 
-    func inspectPDF(_ url: URL, project: String?, reservedKeys: Set<String> = [], bytes supplied: Data? = nil) throws -> ImportPDF {
+    func linkVersion(_ id: String, to parent: String) throws {
+        var paper = try load(parent)
+        guard paper["trashed"] as? Bool == false, id != parent else { throw Problem("原条目已变化") }
+        var links = paper["versions"] as? [String] ?? []
+        if !links.contains(id) {
+            links.append(id)
+            paper["versions"] = links
+            _ = try save(paper, actor: "desktop:import")
+        }
+    }
+
+    func inspectPDF(_ url: URL, project: String?, reservedKeys: Set<String> = [], bytes supplied: Data? = nil,
+                    registrationOnly: Bool = false) throws -> ImportPDF {
         if let project, try run("SELECT 1 FROM projects WHERE name = ?", [project]).isEmpty {
             throw Problem("未找到项目 · " + project)
         }
@@ -639,35 +897,29 @@ final class Library {
         let hash = digest(bytes)
         guard let pdf = PDFDocument(data: bytes) else { throw Problem("无法解析 PDF，请检查文件。") }
         guard !pdf.isLocked else { throw Problem("请先解除 PDF 密码保护，再重新导入。") }
-        guard pdf.pageCount > 0, let first = pdf.page(at: 0) else { throw Problem("未找到可读页面") }
+        guard pdf.pageCount > 0 else { throw Problem("未找到可读页面") }
         let attributes = pdf.documentAttributes
-        var title = (attributes?[PDFDocumentAttribute.titleAttribute] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        var authors = attributes?[PDFDocumentAttribute.authorAttribute] as? String ?? ""
-        let filename = url.deletingPathExtension().lastPathComponent
-        let text = first.string ?? ""
+        let stemName = url.deletingPathExtension().lastPathComponent.trimmingCharacters(in:.whitespacesAndNewlines)
+        let filename = stemName.isEmpty ? url.lastPathComponent : stemName
+        func attribute(_ key: PDFDocumentAttribute) -> String {
+            let text = (attributes?[key] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let noise = #"(?i)^(?:untitled\b|unknown$|anonymous$|none$|default$|admin(?:istrator)?$|user$|无标题|未命名|document\d*$|microsoft®? (?:word|office|powerpoint)|adobe (?:acrobat|pdf|distiller)|acrobat\b|pdfcreator|pdftex|pdflatex|latex\b|libreoffice|openoffice|ghostscript|quartz\b|scanner\b|file:|https?:|[a-z]:[\\/]|[/\\]|~/)|\\|\.(?:pdf|docx?|tex|pptx?)$"#
+            return text.range(of: noise, options:.regularExpression) == nil ? text : ""
+        }
+        var title = attribute(.titleAttribute)
         if title.trimmingCharacters(in: CharacterSet(charactersIn: "*∗†")).caseInsensitiveCompare(filename) == .orderedSame {
-            title = filename
+            title = ""
         }
-        // Split comma-delimited names only when each is corroborated by a byline.
-        let names = authors.split(separator: ",").map { $0.split(whereSeparator: \.isWhitespace).map(String.init) }
-        if names.count > 1 && names.allSatisfy({ $0.count >= 2 }) {
-            let lines = text.split(whereSeparator: \.isNewline).prefix(24).map {
-                $0.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
-            }
-            let ordered = names.compactMap { name -> String? in
-                let words = name.map { $0.lowercased() }
-                if lines.contains(words) { return name.joined(separator: " ") }
-                if lines.contains(Array(words.reversed())) { return name.reversed().joined(separator: " ") }
-                return nil
-            }
-            if ordered.count == names.count { authors = ordered.joined(separator: "; ") }
-        }
-        let subject = attributes?[PDFDocumentAttribute.subjectAttribute] as? String ?? ""
-        let identifiers = [attributes?["doi"] as? String ?? "", subject, text].joined(separator: "\n")
-        let doi = identifiers.range(of: #"(?i)\b10\.\d{4,9}/[-._;()/:a-z0-9]+"#, options: .regularExpression)
-            .map { String(identifiers[$0]).trimmingCharacters(in: CharacterSet(charactersIn: ".;")) } ?? ""
-        var year = filename.range(of: #"(?<!\d)(19|20)[0-9]{2}(?!\d)"#, options: .regularExpression)
-            .map { String(filename[$0]) } ?? ""
+        let authors = attribute(.authorAttribute)
+        // Desktop uses attributes for the stable key only. PDF.js compares them with XMP and page evidence after registration.
+        let subject = registrationOnly ? "" : attributes?[PDFDocumentAttribute.subjectAttribute] as? String ?? ""
+        var candidates = Set<String>()
+        let explicit = registrationOnly ? nil : normalizedIdentifier(attributes?["doi"] as? String ?? "", provider: "doi")
+        if let explicit { candidates.insert(explicit) }
+        if let first = subject.range(of: #"(?i)^\s*(?:doi:\s*|https?://doi\.org/)?10\.\d{4,9}/\S+"#, options:.regularExpression),
+           let id = normalizedIdentifier(String(subject[first]), provider:"doi") { candidates.insert(id) }
+        let doi = candidates.count == 1 && subject.components(separatedBy: "10.").count <= 2 ? candidates.first ?? "" : ""
+        var year = ""
         var journal = ""
         // Some publishers put the journal, volume, issue and publication date in Subject.
         let citation = #"(?i)^doi:\s*\S+\s+([^,\n]+),\s*\d+,\s*[^,\n]+,\s*(?:\d{1,2}[-/]\d{1,2}[-/])?((?:19|20)\d{2})\b"#
@@ -676,16 +928,13 @@ final class Library {
             journal = String(subject[name])
             year = String(subject[date])
         }
-        var fieldSources = ["title": title.isEmpty ? "filename" : "pdf.title"]
-        if !authors.isEmpty { fieldSources["authors"] = "pdf.author" }
-        if !doi.isEmpty {
-            if (attributes?["doi"] as? String)?.contains(doi) == true { fieldSources["doi"] = "pdf.doi" }
-            else { fieldSources["doi"] = subject.contains(doi) ? "pdf.subject" : "pdf.page1" }
-        }
-        if !year.isEmpty { fieldSources["year"] = journal.isEmpty ? "filename" : "pdf.subject" }
+        var fieldSources = ["title": registrationOnly || title.isEmpty ? "filename" : "pdf.title"]
+        if !registrationOnly && !authors.isEmpty { fieldSources["authors"] = "pdf.author" }
+        if !doi.isEmpty { fieldSources["doi"] = explicit != nil ? "pdf.doi" : "pdf.subject" }
+        if !year.isEmpty { fieldSources["year"] = "pdf.subject" }
         if !journal.isEmpty { fieldSources["journal"] = "pdf.subject" }
         let metadata: JSON = [
-            "title": title.isEmpty ? filename : title, "authors": authors, "year": year,
+            "title": registrationOnly || title.isEmpty ? filename : title, "authors": registrationOnly ? "" : authors, "year": year,
             "journal": journal, "doi": doi, "needsReview": title.isEmpty || authors.isEmpty || year.isEmpty, "favorite": false,
             "tags": [], "projects": project.map { [$0] } ?? [], "marks": []
         ]
@@ -707,7 +956,7 @@ final class Library {
         return ImportPDF(source: url, bytes: bytes, hash: hash, pages: pdf.pageCount, metadata: metadata, fieldSources: fieldSources, key: key)
     }
 
-    func insertPDF(_ pdf: ImportPDF, id: String, actor: String) throws {
+    func insertPDF(_ pdf: ImportPDF, id: String, actor: String, versionOf: String? = nil) throws {
         guard UUID(uuidString: id) != nil, pdf.pages > 0, digest(pdf.bytes) == pdf.hash,
               !actor.isEmpty, !actor.contains("\0") else { throw Problem("PDF 导入数据无效") }
         guard try run("SELECT 1 FROM papers WHERE hash = ? OR id = ?", [pdf.hash, id]).isEmpty else {
@@ -716,7 +965,10 @@ final class Library {
         guard try run("SELECT 1 FROM papers WHERE key = ?", [pdf.key]).isEmpty else {
             throw Problem("引用键已被使用")
         }
-        let encoded = try encode(pdf.metadata)
+        var metadata = pdf.metadata
+        metadata["fieldSources"] = pdf.fieldSources
+        if let versionOf { metadata["versions"] = [versionOf] }
+        let encoded = try encode(metadata)
         try checkFilesDirectory()
         let target = files.appendingPathComponent(id + ".pdf")
         try pdf.bytes.write(to: target, options: .withoutOverwriting)

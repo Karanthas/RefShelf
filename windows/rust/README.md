@@ -1,6 +1,6 @@
 # RefShelf · Windows 原生版
 
-`RefShelf.exe` 通过 WebView2 加载安装目录的 Glisse 与 PDF.js 界面。文献库沿用 `%LOCALAPPDATA%\RefShelf\Preferences\host.json` 指定的位置，默认在 `%LOCALAPPDATA%\RefShelf\Library`。原件、索引与批注在本机保存。桌面和 `refshelf-agent.exe` 共用 SQLite、PDFium 和 Tesseract。
+`RefShelf.exe` 通过 WebView2 加载安装目录的 Glisse 与 PDF.js 界面。文献库沿用 `%LOCALAPPDATA%\RefShelf\Preferences\host.json` 指定的位置，默认在 `%LOCALAPPDATA%\RefShelf\Library`。原件、索引与批注在本机保存。默认兼容构建的桌面和 `refshelf-agent.exe` 共用 SQLite、PDFium 和 Tesseract。
 
 ## 安装和回退
 
@@ -14,7 +14,7 @@
 & "$env:LOCALAPPDATA\Programs\RefShelf Native\RefShelf.exe" --library-copy "C:\Backups\RefShelf"
 ```
 
-CLI 将参数换成 `--cli` 并启动同目录的 `refshelf-agent.exe`。MCP 使用绝对路径，替换示例中的用户名。旧配置里的 Node 和 JS 参数要一并移除。
+兼容构建的 CLI 将参数换成 `--cli` 并启动同目录的 `refshelf-agent.exe`。MCP 使用绝对路径，替换示例中的用户名。旧配置里的 Node 和 JS 参数要一并移除。
 
 ```json
 {
@@ -46,6 +46,8 @@ npm run preview:windows -- --library-copy "C:\Backups\RefShelf"
 npm run release:windows
 ```
 
+纯桌面构建在 PowerShell 设置 `$env:REFSHELF_AGENT="0"` 后运行 `npm run release:windows`。仅检查纯桌面时运行 `npm run check:windows:desktop`。Cargo 对应选项为 `--no-default-features`。纯桌面包不含 `refshelf-agent.exe` 和授权脚本，便携版请保留配套清单。
+
 macOS 交叉构建使用 Rust 目标 `x86_64-pc-windows-gnu` 和 LLVM-MinGW。将 LLVM-MinGW 的 bin 加到 PATH，并设置以下变量。若该工具链未提供 libgcc.a 与 libgcc_eh.a，在独立工具链的 x86_64-w64-mingw32/lib 中分别将这两个名称链接到对应的 libclang_rt.builtins-x86_64.a 与 libunwind.a。
 
 ```sh
@@ -56,4 +58,4 @@ export AR_x86_64_pc_windows_gnu=llvm-ar
 npm run release:windows
 ```
 
-脚本校验 WebView2 Loader、PDFium、OCR DLL 和模型摘要，输出到 `build/release/v1.2.1-windows-native/`。旧安装包单独保留。调试测试可设置 `REFSHELF_ENGINE_DIR` 指向当前平台的 PDFium 目录，运行 `cargo test --manifest-path windows/rust/Cargo.toml --test headless -- --ignored`。授权使用测试回调，正式程序仅调用系统审批窗。v1.2.1 的原生滚轮、离线包安装及断网重启划译仍待 Windows 实机复测。
+脚本校验 WebView2 Loader、PDFium、OCR DLL 和模型摘要，输出到 `build/release/v1.3.0-windows-native/`。旧安装包单独保留。调试测试可设置 `REFSHELF_ENGINE_DIR` 指向当前平台的 PDFium 目录，运行 `cargo test --manifest-path windows/rust/Cargo.toml --test headless -- --ignored`。授权使用测试回调，正式程序仅调用系统审批窗。v1.2.1 的原生滚轮、离线包安装及断网重启划译仍待 Windows 实机复测。

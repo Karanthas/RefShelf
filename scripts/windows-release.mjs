@@ -18,6 +18,8 @@ if (preview && (!native || process.argv[3] !== '--library-copy' || process.argv.
   throw new Error('On Windows use npm run preview:windows -- --library-copy <backup>')
 if (!preview && existsSync(release)) throw new Error('Release already exists at ' + release)
 const manifest = ['--locked', '--manifest-path', 'windows/rust/Cargo.toml']
+const agentEnabled = process.env.REFSHELF_AGENT !== '0'
+if (!agentEnabled) manifest.push('--no-default-features')
 run('cargo', ['build', ...manifest, '--bins', '--release', '--target', target])
 mkdirSync('build/release', { recursive:true })
 const work = mkdtempSync(resolve('build/release/.native-'))
@@ -76,10 +78,10 @@ function packageApp() {
   const installer = join(downloads,name+'.exe')
   const flag = native ? '/' : '-'
   run('makensis',[flag+'V2',flag+'INPUTCHARSET','UTF8',flag+'DAPP='+app,flag+'DVERSION='+version,
-    flag+'DOUTPUT='+installer,flag+'DREMOVE_FILES='+remove,'windows/installer.nsi'])
+    flag+'DOUTPUT='+installer,flag+'DREMOVE_FILES='+remove,...(agentEnabled ? [] : [flag+'DDESKTOP_ONLY']),'windows/installer.nsi'])
   // Only the ZIP needs a manifest. The installed copy has its own NSIS uninstaller.
   const portableFiles = files.filter(f=>!f.dir).map(f=>[f.path,sha(join(app,...f.path.split('\\')))])
-  writeFileSync(join(app,'.refshelf-portable.json'),JSON.stringify({version, files:Object.fromEntries(portableFiles)}))
+  writeFileSync(join(app,'.refshelf-portable.json'),JSON.stringify({version, agentEnabled, files:Object.fromEntries(portableFiles)}))
   const connector = 'RefShelf-Connector-'+JSON.parse(read('extension/manifest.json')).version+'.zip'
   run(seven,['a','-bso0','-tzip',join(downloads,name+'.zip'),basename(app)],work)
   run(seven,['a','-bso0','-tzip',join(downloads,connector),...['manifest.json','popup.js','popup.html','popup.css','refshelf.png'].map(f=>'extension/'+f)])
@@ -91,11 +93,12 @@ function packageApp() {
 }
 
 try {
-  for (const binary of ['RefShelf.exe','refshelf-agent.exe'])
+  for (const binary of agentEnabled ? ['RefShelf.exe','refshelf-agent.exe'] : ['RefShelf.exe'])
     copy(join('windows/rust/target',target,'release',binary),binary)
   copy('windows/RefShelf.ico','RefShelf.ico')
   copy('INSTALL.txt','INSTALL.txt')
-  for (const file of ['shell.ps1','approval.ps1','word.ps1','translate.py']) copy('windows/'+file,'windows/'+file)
+  for (const file of ['shell.ps1','word.ps1','translate.py']) copy('windows/'+file,'windows/'+file)
+  if (agentEnabled) copy('windows/approval.ps1','windows/approval.ps1')
   windowsWeb(join(app,'web'))
   assets()
   if (preview) run(join(app,'RefShelf.exe'),process.argv.slice(3))

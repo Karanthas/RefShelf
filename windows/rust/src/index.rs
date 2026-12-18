@@ -114,7 +114,7 @@ fn parse_json(value: String, fallback: Value) -> Value {
     serde_json::from_str(&value).unwrap_or(fallback)
 }
 
-fn valid_box(value: &Value) -> bool {
+pub(crate) fn valid_box(value: &Value) -> bool {
     let Some(boxes) = value.as_array() else {
         return false;
     };
@@ -152,6 +152,27 @@ fn blocks(store: &Store, id: &str, page: i64) -> Result<Vec<Value>> {
         })?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(Into::into)
+}
+
+pub(crate) fn indexed_page(store: &Store, args: &Value) -> Result<Value> {
+    let paper = store.paper(text(args, "id", 64)?)?;
+    if paper["trashed"] != false || paper["hash"] != args["hash"] {
+        bail!("原文版本已变化")
+    }
+    let available: bool = store.db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('win_pages') WHERE name='parser')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !available {
+        return Ok(Value::Null);
+    }
+    let page = read_page(store, args)?;
+    Ok(if page["pending"] == true {
+        Value::Null
+    } else {
+        page
+    })
 }
 
 fn read_page(store: &Store, args: &Value) -> Result<Value> {
@@ -706,6 +727,16 @@ pub fn ensure_pages<F>(store: &Store, id: &str, requested: &[u32], check: F) -> 
 where
     F: Fn() -> Result<()>,
 {
+    process_pages(store, id, requested, check, |_| Ok(()))
+}
+
+pub(crate) fn process_pages(
+    store: &Store,
+    id: &str,
+    requested: &[u32],
+    check: impl Fn() -> Result<()>,
+    mut before_page: impl FnMut(u32) -> Result<()>,
+) -> Result<()> {
     prepare(store)?;
     check()?;
     let (hash, pages, _) = paper_fields(store, id)?;
@@ -738,6 +769,7 @@ where
     }
     for page in pending {
         check()?;
+        before_page(page)?;
         match extract_document_page(&document, page) {
             Ok(data) => {
                 check()?;

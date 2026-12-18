@@ -81,6 +81,7 @@ pub fn forward(base: &Path, link: Option<&str>) -> Result<()> {
     )
 }
 
+#[cfg(feature = "agent")]
 fn grants(base: &Path, revoke: bool) -> Result<usize> {
     let dir = base.join("Agent");
     if !dir.exists() {
@@ -135,6 +136,7 @@ pub struct Desktop {
     generation: u64,
     events: Option<Sender<Value>>,
     version: i64,
+    #[cfg(feature = "agent")]
     grant_count: Option<usize>,
     picked: crate::import::Picks,
     queue: crate::queue::Queue,
@@ -171,6 +173,7 @@ impl Desktop {
             generation: 0,
             events: None,
             version,
+            #[cfg(feature = "agent")]
             grant_count: None,
             picked: Default::default(),
             queue: Default::default(),
@@ -358,13 +361,16 @@ impl Desktop {
         }
         prefs["library"] = json!(display_path(&store.root));
         prefs["libraryGeneration"] = json!(Uuid::new_v4().to_string());
-        grants(&self.base, true)?;
+        #[cfg(feature = "agent")]
+        {
+            grants(&self.base, true)?;
+            self.grant_count = None;
+        }
         self.file.clear(None)?;
         save_preferences(&self.base, &prefs)?;
         self.candidates.clear();
         self.picked.clear();
         self.ready = false;
-        self.grant_count = None;
         self.generation += 1;
         self.version = version;
         self.store = Some(store);
@@ -399,6 +405,11 @@ impl Desktop {
                         | "storageSize"
                         | "snapshot"
                         | "save"
+                        | "metadataDetail"
+                        | "metadataPDF"
+                        | "saveMetadata"
+                        | "undoMetadata"
+                        | "indexPage"
                         | "pdfTicket"
                         | "closePDF"
                         | "ready"
@@ -464,6 +475,7 @@ impl Desktop {
             "newLibrary" | "openLibrary" | "restore" | "retryLibrary" | "migrateLibrary" => {
                 return self.switch(op, args);
             }
+            #[cfg(feature = "agent")]
             "revokeAgents" => return Ok(json!(grants(&self.base, true)?)),
             "hasBackup" | "showBackup" | "showPrevious" => {
                 let prefs = preferences(&self.base).unwrap_or_default();
@@ -502,9 +514,19 @@ impl Desktop {
                 self.queue.start(&store.root);
                 Value::Null
             }
-            "snapshot" | "position" | "thumbnail" | "save" | "resolve" | "project" => {
+            "snapshot" | "position" | "thumbnail" | "save" | "resolve" | "project"
+            | "metadataDetail" | "saveMetadata" | "undoMetadata" => {
                 store.call(op, args, "desktop")?
             }
+            "metadataPDF" => {
+                let paper = store.paper(id()?)?;
+                ensure!(
+                    paper["trashed"] == false && paper["hash"] == args["hash"],
+                    "原文版本已变化"
+                );
+                store.call("pdf", args, "desktop")?
+            }
+            "indexPage" => index::indexed_page(store, args)?,
             "pdfTicket" => {
                 self.file
                     .issue(store, id()?, args["hash"].as_str().context("缺少附件版本")?)?
@@ -580,10 +602,13 @@ impl Desktop {
             let _ = tx.send(self.event("paperchanged", Value::Null));
             self.queue.wake();
         }
-        let count = grants(&self.base, false)?;
-        if self.grant_count != Some(count) {
-            self.grant_count = Some(count);
-            let _ = tx.send(self.event("papergrants", json!(count)));
+        #[cfg(feature = "agent")]
+        {
+            let count = grants(&self.base, false)?;
+            if self.grant_count != Some(count) {
+                self.grant_count = Some(count);
+                let _ = tx.send(self.event("papergrants", json!(count)));
+            }
         }
         let Ok(links) = self.base.join("Links").read_dir() else {
             return Ok(());
