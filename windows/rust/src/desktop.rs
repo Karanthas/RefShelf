@@ -1,7 +1,7 @@
 use crate::{
     Store,
     attachment::Attachment,
-    index,
+    index, maintenance,
     system::{
         atomic_write, display_path, library_path, local_library, overlap, preferences,
         save_preferences, selected_path, shell, storage_size,
@@ -138,6 +138,7 @@ pub struct Desktop {
     grant_count: Option<usize>,
     picked: crate::import::Picks,
     queue: crate::queue::Queue,
+    candidates: maintenance::Candidates,
 }
 
 impl Desktop {
@@ -173,6 +174,7 @@ impl Desktop {
             grant_count: None,
             picked: Default::default(),
             queue: Default::default(),
+            candidates: Default::default(),
         }
     }
 
@@ -295,7 +297,7 @@ impl Desktop {
                 }
                 None
             };
-            self.activate(Store::open(&target, create)?, op)
+            self.activate(Store::open(&target, create)?, op, source)
         })();
         if result.is_err()
             && self.ready
@@ -326,10 +328,24 @@ impl Desktop {
         Ok(())
     }
 
-    fn activate(&mut self, store: Store, op: &str) -> Result<Value> {
+    fn activate(&mut self, store: Store, op: &str, source: Option<&Path>) -> Result<Value> {
         let snapshot = store.call("snapshot", &json!({}), "desktop")?;
         let version = data_version(&store)?;
         let mut prefs = preferences(&self.base)?;
+        if let Some(backup) = source {
+            maintenance::remember(&mut prefs, backup, true);
+        }
+        if let Some(previous) = prefs["previous"].as_str().map(PathBuf::from)
+            && prefs["libraryHistory"]
+                .get(display_path(&previous))
+                .is_none()
+        {
+            maintenance::remember(&mut prefs, &previous, false);
+        }
+        if let Some(current) = &self.store {
+            maintenance::remember(&mut prefs, &current.root, false);
+        }
+        maintenance::remember(&mut prefs, &store.root, false);
         if matches!(op, "newLibrary" | "restore" | "migrateLibrary") {
             crate::bib::detach_reused_path(&self.base, &store.root)?;
         }
@@ -345,6 +361,7 @@ impl Desktop {
         grants(&self.base, true)?;
         self.file.clear(None)?;
         save_preferences(&self.base, &prefs)?;
+        self.candidates.clear();
         self.picked.clear();
         self.ready = false;
         self.grant_count = None;
@@ -401,6 +418,48 @@ impl Desktop {
             );
         }
         match op {
+            "skipUpdate" => {
+                return maintenance::skip(
+                    &self.base,
+                    args["version"].as_str().context("版本无效")?,
+                );
+            }
+            "installUpdate" => {
+                return maintenance::install(
+                    &self.base,
+                    args["version"].as_str().context("版本无效")?,
+                );
+            }
+            "uninstallLibraries" => {
+                self.candidates = maintenance::candidates(&self.base)?;
+                return Ok(json!(self.candidates.keys().collect::<Vec<_>>()));
+            }
+            "uninstallApp" => {
+                let mut closed = None;
+                let result = maintenance::uninstall(
+                    &self.base,
+                    &self.candidates,
+                    &args["libraries"],
+                    || {
+                        self.queue.stop();
+                        closed = self.store.take().map(|s| s.root);
+                    },
+                );
+                if result.is_err()
+                    && let Some(root) = closed
+                {
+                    match Store::open(&root, false) {
+                        Ok(store) => {
+                            if self.ready {
+                                self.queue.start(&store.root);
+                            }
+                            self.store = Some(store);
+                        }
+                        Err(e) => self.open_error = Some(e.to_string()),
+                    }
+                }
+                return result;
+            }
             "storageInfo" => return Ok(self.storage_info()),
             "newLibrary" | "openLibrary" | "restore" | "retryLibrary" | "migrateLibrary" => {
                 return self.switch(op, args);
@@ -474,7 +533,11 @@ impl Desktop {
                 };
                 store.backup(&target)?;
                 let mut prefs = preferences(&self.base)?;
+                if let Some(old) = prefs["backup"].as_str().map(PathBuf::from) {
+                    maintenance::remember(&mut prefs, &old, true);
+                }
                 prefs["backup"] = json!(target);
+                maintenance::remember(&mut prefs, &target, true);
                 save_preferences(&self.base, &prefs)?;
                 json!(true)
             }
@@ -595,6 +658,23 @@ pub fn run(base: PathBuf, preview: bool, file: Attachment, rx: Receiver<Value>, 
                         cancel(translation.take());
                     }
                     match op {
+                        "checkUpdate" if !preview => {
+                            let tx = tx.clone();
+                            let base = desktop.base.clone();
+                            std::thread::spawn(move || {
+                                let mut reply =
+                                    json!({"id":frame["id"],"generation":frame["generation"]});
+                                match maintenance::check(
+                                    &base,
+                                    frame["message"]["automatic"] == true,
+                                ) {
+                                    Ok(value) => reply["value"] = value,
+                                    Err(e) => reply["error"] = json!(e.to_string()),
+                                }
+                                let _ = tx.send(reply);
+                            });
+                            continue;
+                        }
                         "storageSize" if desktop.store.is_some() => {
                             let root = desktop.store.as_ref().unwrap().root.clone();
                             let tx = tx.clone();
@@ -643,11 +723,19 @@ pub fn run(base: PathBuf, preview: bool, file: Attachment, rx: Receiver<Value>, 
                     Err(anyhow::anyhow!("文献库已切换"))
                 };
                 let mut reply = json!({"id":frame["id"],"generation":desktop.generation});
+                let exit = matches!(
+                    frame["message"]["op"].as_str(),
+                    Some("installUpdate" | "uninstallApp")
+                ) && matches!(&result, Ok(Value::Bool(true)));
                 match result {
                     Ok(value) => reply["value"] = value,
                     Err(e) => reply["error"] = json!(e.to_string()),
                 }
                 if tx.send(reply).is_err() {
+                    break;
+                }
+                if exit {
+                    let _ = tx.send(json!({"event":"exit"}));
                     break;
                 }
             }

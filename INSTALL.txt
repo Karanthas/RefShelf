@@ -1,4 +1,4 @@
-RefShelf 1.2.1  ·  安装与恢复
+RefShelf 1.2.2  ·  安装与恢复
 
 升级前备份文献库、Preferences、项目书目和 Word 文稿，再退出 RefShelf、旧版程序及所有 Agent。安装包和应用 ZIP 任选一个。
 
@@ -11,7 +11,7 @@ Windows 原生版  ·  x64，需 WebView2 Evergreen Runtime
 运行安装程序 .exe，或完整解压 Windows ZIP 后打开 RefShelf.exe。
 要用浏览器扩展或从笔记链接返回原文，请选安装程序。
 默认安装到 %LOCALAPPDATA%\Programs\RefShelf Native，可另选可写空目录。
-升级沿用原目录。换盘请先卸载程序再安装，库、备份和偏好会保留。
+升级沿用原目录。换盘请先选「仅卸载软件」再安装，保留库、备份和偏好。
 MCP 使用绝对路径时，更新 refshelf-agent.exe 的路径并保留 --mcp。
 默认库在 %LOCALAPPDATA%\RefShelf\Library。
 PDF.js 用于阅读，PDFium 提取正文。Tesseract 随包提供英文和简体中文识别数据。
@@ -19,14 +19,21 @@ PDF.js 用于阅读，PDFium 提取正文。Tesseract 随包提供英文和简�
 无需预装 Python，选区只在本机翻译。
 Windows 版本未签名，尚未在 Windows 实机验证。建议先用库副本试用。
 
+更新与卸载
+从 v1.2.1 或更早版本升级，请先手动安装 v1.2.2。此后启动时会检查 GitHub 稳定版。
+「暂不更新」仅关闭本次提醒。「跳过此版本」后仍可在「设置 → 检查更新」中找到该版。
+「直接更新」下载并校验安装包，再打开系统安装器。要继续使用便携版，请下载新版 ZIP 并解压到新目录。
+「设置 → 卸载…」默认保留全部库。勾选并确认后，所选库及其托管 PDF、笔记会移到系统回收站或废纸篓。
+独立备份和库外原件保留。Windows 可移动磁盘上的库不参与清理。便携版需保留原目录名 RefShelf 和完整文件。
+
 选择或迁移文献库
 首次使用可选默认位置、另选位置新建或打开已有库。「新建空库」不带入原论文。
-在「设置 → 存储管理」选「迁移当前库…」。Mac 输入新目录名，Windows 选空目录。
+在「设置」选「迁移当前库…」。Mac 输入新目录名，Windows 选空目录。
 校验后改用新库。旧副本仍占磁盘空间，可点「打开原目录」核对。两份库各自保存改动。
 导入来源、Word 文稿、外部 .bib、用户偏好和缓存留在原处。
 
 备份与恢复（旧版换盘也可用此方法）
-1. 在「设置 → 存储管理」点「打开文件夹」核对当前位置。旧版使用库名旁的「…」。
+1. 在「设置」点「打开文件夹」核对当前位置。旧版使用库名旁的「…」。
 2. 选「备份文献库」。在库外另存一份。Mac 输入新目录名，Windows 选空目录。
    「定位最近备份」可找到这台电脑上最近一次保存的备份。请保留整个目录。
 3. 选「从备份恢复副本」。原库打不开时，启动页也有此按钮。
@@ -38,7 +45,7 @@ Windows 版本未签名，尚未在 Windows 实机验证。建议先用库副本
 Word 稿件、导出的 .bib 和本机自动更新设置需另行保留。副本需重新绑定 .bib。
 
 
-RefShelf 1.2.1  ·  Installation and recovery
+RefShelf 1.2.2  ·  Installation and recovery
 
 Back up the library, Preferences, project bibliographies and Word manuscripts,
 then quit RefShelf, the previous app and every Agent process. Choose one package.
@@ -55,7 +62,7 @@ Choose the installer for browser capture and links back to a passage.
 Default install  %LOCALAPPDATA%\Programs\RefShelf Native
 Default library  %LOCALAPPDATA%\RefShelf\Library
 Choose an empty, writable app folder during installation. Upgrades reuse it.
-To move the app, uninstall and reinstall. Libraries, backups and preferences stay.
+To move the app, choose 仅卸载软件 and reinstall. Your libraries and preferences stay.
 Update any absolute MCP path to refshelf-agent.exe and keep the --mcp argument.
 PDF.js displays pages. PDFium extracts text. Tesseract ships with English and Simplified Chinese data.
 Select English text and press Ctrl+Enter. If prompted, confirm the one-time
@@ -63,16 +70,25 @@ offline pack download (about 107 MB). No Python setup is needed. Selected
 text stays on your device. The Windows build is unsigned and has
 not been tested on Windows hardware. Try it with a library copy first.
 
+Update or uninstall
+Install v1.2.2 manually if you use v1.2.1 or earlier. RefShelf then checks GitHub for stable releases on startup.
+暂不更新 dismisses this reminder. 跳过此版本 skips automatic reminders for this version.
+设置 → 检查更新 includes skipped versions. 直接更新 verifies the download and opens the system installer.
+To keep using a portable copy, extract the new ZIP into a fresh folder instead.
+设置 → 卸载… keeps all libraries by default. Only checked libraries, including their
+managed PDFs and notes, go to Trash or the Recycle Bin. Separate backups and external
+originals stay in place. Windows excludes libraries on removable drives.
+For a Windows ZIP, keep the RefShelf folder name and all files intact.
+
 Choose or move a library
 At first launch, accept the default, create an empty library elsewhere or open
-an existing one. To copy your papers and notes, choose 迁移当前库… under 设置 →
-存储管理. Name a new folder on Mac or pick an empty one on Windows. RefShelf
+an existing one. To copy your papers and notes, choose 迁移当前库… under 设置. Name a new folder on Mac or pick an empty one on Windows. RefShelf
 checks the copy and switches to it. 打开原目录 locates the independent original,
 which still takes up space. Source PDFs, Word documents, external .bib files,
 preferences and caches stay where they are.
 
 Back up and restore (also works for moving a library in older versions)
-1. Choose 设置 → 存储管理 → 打开文件夹 to locate the working folder.
+1. Choose 设置 → 打开文件夹 to locate the working folder.
    In older versions, use … beside the library name.
 2. Choose 备份文献库. Save outside the library. Name a new folder on Mac
    or choose an empty folder on Windows. 定位最近备份 locates the latest

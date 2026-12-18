@@ -94,9 +94,23 @@ Section
     Call CheckDirectory
   ${EndIf}
   SetShellVarContext current
+  ; Validate the new uninstaller before touching a working installation.
+  WriteUninstaller "$PLUGINSDIR\Uninstall.exe"
+  nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "$PLUGINSDIR\check-install.ps1" "$PLUGINSDIR\." -Digest'
+  Pop $0
+  Pop $1
+  StrLen $2 $1
+  ${If} $0 != 0
+  ${OrIf} $2 != 64
+    Abort "无法校验卸载程序，安装已停止。"
+  ${EndIf}
   SetOutPath "$INSTDIR"
+  ClearErrors
+  CopyFiles /SILENT "$PLUGINSDIR\Uninstall.exe" "$INSTDIR"
+  IfErrors 0 +2
+    Abort "无法写入卸载程序，请先退出 RefShelf 后重试。"
   File /r "${APP}/*"
-  WriteUninstaller "$INSTDIR\Uninstall.exe"
+  WriteRegStr HKCU "${UNKEY}" "UninstallSHA256" "$1"
   CreateShortCut "$SMPROGRAMS\RefShelf Native.lnk" "$INSTDIR\RefShelf.exe" "" "$INSTDIR\RefShelf.ico"
   CreateShortCut "$DESKTOP\RefShelf Native.lnk" "$INSTDIR\RefShelf.exe" "" "$INSTDIR\RefShelf.ico"
   WriteRegStr HKCU "${UNKEY}" "DisplayName" "RefShelf Native"
@@ -114,8 +128,32 @@ SectionEnd
 
 Section "Uninstall"
   SetShellVarContext current
-  Delete "$SMPROGRAMS\RefShelf Native.lnk"
-  Delete "$DESKTOP\RefShelf Native.lnk"
+  ; The in-app flow confirms once and passes its PID so we can release
+  ; WebView2, the agent queue and SQLite before removing program files.
+  ${GetParameters} $0
+  ${GetOptions} $0 "/WAITPID=" $1
+  ${If} $1 != ""
+    System::Call 'kernel32::OpenProcess(i 0x00100000, i 0, i r1) p.r2'
+    ${If} $2 != 0
+      System::Call 'kernel32::WaitForSingleObject(p r2, i 30000) i.r3'
+      System::Call 'kernel32::CloseHandle(p r2)'
+      ${If} $3 != 0
+        Abort
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  ReadRegStr $0 HKCU "${UNKEY}" "InstallLocation"
+  ${If} $0 != $INSTDIR
+    Abort
+  ${EndIf}
+  InitPluginsDir
+  File "/oname=$PLUGINSDIR\check-install.ps1" "check-install.ps1"
+  nsExec::Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "$PLUGINSDIR\check-install.ps1" "$INSTDIR\." "$INSTDIR" -Uninstall'
+  Pop $0
+  ${If} $0 != 0
+    MessageBox MB_ICONSTOP "无法验证卸载目录，请检查目录中的链接或文献库。" /SD IDOK
+    Abort
+  ${EndIf}
   ReadRegStr $0 HKCU "${LINKKEY}\shell\open\command" ""
   ${If} $0 == '${LINKCMD}'
     DeleteRegKey HKCU "${LINKKEY}"

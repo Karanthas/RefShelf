@@ -4,7 +4,7 @@
 
 RefShelf is a local reference manager and PDF reader for macOS and Windows. Save passages from several papers in one project. Each excerpt links back to its page, so you can check the wording before citing the paper in Word or LaTeX.
 
-[Latest public GitHub release](https://github.com/Karanthas/RefShelf/releases/latest) · [What's new in v1.2.1](RELEASE_NOTES_v1.2.1.md) · [Installation and recovery](INSTALL.txt) · [中文快速指南](README.zh-CN.md)
+[Latest public GitHub release](https://github.com/Karanthas/RefShelf/releases/latest) · [What's new in v1.2.2](RELEASE_NOTES_v1.2.2.md) · [Installation and recovery](INSTALL.txt) · [中文快速指南](README.zh-CN.md)
 
 **The app uses Simplified Chinese.** This guide includes the labels you'll see on screen.
 
@@ -18,12 +18,12 @@ In this example, 复制摘录 (Copy excerpts) copies three passages with their s
 
 ## Install RefShelf
 
-If you're upgrading, [back up your library](#back-up-and-restore-a-library) and save your Word documents and `.bib` files separately. Quit RefShelf and all running RefShelf Agents. Choose one file for your platform. Published builds are on [GitHub Releases](https://github.com/Karanthas/RefShelf/releases). The filenames below are for v1.2.1.
+If you're upgrading, [back up your library](#back-up-and-restore-a-library) and save your Word documents and `.bib` files separately. Quit RefShelf and all running RefShelf Agents. Choose one file for your platform. Published builds are on [GitHub Releases](https://github.com/Karanthas/RefShelf/releases). If you use an earlier version, install v1.2.2 manually. Update checks start with this version.
 
 | Computer | Installer | ZIP |
 | --- | --- | --- |
-| Apple Silicon, macOS 26 or later | `RefShelf-1.2.1-macOS-arm64.pkg` | `RefShelf-1.2.1-macOS-arm64.zip` |
-| Windows x64 with [WebView2 Evergreen](https://developer.microsoft.com/microsoft-edge/webview2/#download-section) | `RefShelf-1.2.1-Windows-x64.exe` | `RefShelf-1.2.1-Windows-x64.zip` |
+| Apple Silicon, macOS 26 or later | `RefShelf-1.2.2-macOS-arm64.pkg` | `RefShelf-1.2.2-macOS-arm64.zip` |
+| Windows x64 with [WebView2 Evergreen](https://developer.microsoft.com/microsoft-edge/webview2/#download-section) | `RefShelf-1.2.2-Windows-x64.exe` | `RefShelf-1.2.2-Windows-x64.zip` |
 
 On Mac, open the PKG or extract the ZIP and drag `RefShelf.app` to Applications. The app has an ad hoc signature and hasn't been notarized by Apple.
 
@@ -32,9 +32,9 @@ On Windows, run the installer if you want browser capture and links back to PDF 
 <details>
 <summary>Upgrading RefShelf on Windows</summary>
 
-The installer defaults to `%LOCALAPPDATA%\Programs\RefShelf Native` and reuses the previous app folder during an upgrade. To move the app, uninstall it first, then choose a new writable empty folder. Uninstalling leaves your library, backups and preferences in place. Open the library in only one version at a time.
+The installer defaults to `%LOCALAPPDATA%\Programs\RefShelf Native` and reuses the previous app folder during an upgrade. To move the app, uninstall it first, then choose a new writable empty folder. Choose 仅卸载软件 to keep all libraries, backups and preferences. Open the library in only one version at a time.
 
-To try the new reader on a temporary copy, quit RefShelf and run this in PowerShell with your backup path. Changes to the temporary copy disappear when you close the app. Temporary copies disable automatic bibliography updates and offline pack installation.
+To try the new reader on a temporary copy, quit RefShelf and run this in PowerShell with your backup path. Changes to the temporary copy disappear when you close the app. Temporary copies disable app updates, uninstall, automatic bibliography updates and offline pack installation.
 
 ```powershell
 & "$env:LOCALAPPDATA\Programs\RefShelf Native\RefShelf.exe" --library-copy "C:\Backups\RefShelf"
@@ -47,6 +47,14 @@ If you used the Windows v1.1.0 Agent to merge records, check the retained titles
 </details>
 
 If you're opening an older library, RefShelf rebuilds its text index in the background. You can read during indexing, though search results may be incomplete.
+
+### Updates and removal in v1.2.2
+
+Open 设置 (Settings) or use the library selection screen. RefShelf checks this repository’s latest stable GitHub release at startup. It sends no library contents. 检查更新 checks again, including versions you skipped.
+
+- **直接更新** downloads the installer for your platform, checks its SHA-256 digest and opens the system installer. To keep using a portable copy, extract the new ZIP into a fresh folder. **暂不更新** dismisses the prompt for this launch. **跳过此版本** suppresses future automatic prompts for just that version.
+- **卸载…** starts with every library unchecked. Choose **仅卸载软件** to keep all data, or select individual libraries and confirm the paths. Selected libraries, including managed PDFs and notes, go to the system Trash or Recycle Bin. Independent backups and original files outside the library stay in place.
+- RefShelf lists accessible libraries it can verify from known locations and its opening history. It does not scan your disks. On Windows, libraries on removable drives are excluded. Keep the Windows ZIP folder named `RefShelf` and its contents intact for in-app removal.
 
 ## Create a project and import PDFs
 
@@ -205,7 +213,7 @@ Use 导出 BibTeX or 导出 BibLaTeX in the top-right **…** menu to export che
 
 ## Back up and restore a library
 
-At first launch, choose the default folder, create a library elsewhere or open an existing library. In 设置 → 存储管理, choose 迁移当前库… to copy and verify the current library. RefShelf opens the new copy and keeps the original on disk. Each copy keeps its own edits. Reconnect automatic bibliography updates in the new library. To switch back, choose 打开已有库 and select the original folder.
+At first launch, choose the default folder, create a library elsewhere or open an existing library. In 设置, choose 迁移当前库… to copy and verify the current library. RefShelf opens the new copy and keeps the original on disk. Each copy keeps its own edits. Reconnect automatic bibliography updates in the new library. To switch back, choose 打开已有库 and select the original folder.
 
 In v1.1.0 and earlier, click **…** beside the library name and choose 定位当前文献库. To move that library, back it up outside the library and restore to a different empty folder. Keep every working library on a local disk. See [Installation and recovery](INSTALL.txt) for changing the Windows app folder and MCP path.
 
@@ -220,7 +228,7 @@ In v1.1.0 and earlier, click **…** beside the library name and choose 定位�
 
 Keep the whole backup together. The database contains your references, projects, tags, notes and citation keys. The `files` folder holds the PDFs your annotations point to. Replacing a PDF breaks the hash check. Older `library.sqlite-before-import-…` files contain only the database.
 
-Save Word documents and exported bibliographies separately. Set up automatic bibliography updates again for the restored library. On Mac, reading positions and zoom levels live in preferences. The Mac app can also reopen a Paper Reader library and handle `paperreader://` links. Uninstalling the Windows app leaves the default library in place.
+Save Word documents and exported bibliographies separately. Set up automatic bibliography updates again for the restored library. On Mac, reading positions and zoom levels live in preferences. The Mac app can also reopen a Paper Reader library and handle `paperreader://` links. The Windows system uninstaller keeps your libraries.
 
 ## Use the CLI or an MCP client
 
@@ -369,10 +377,10 @@ npm run release:windows
 
 The [Windows packaging script](scripts/windows-release.mjs) produces the native installer and ZIP. `npm run check:windows` runs the core Rust tests and the frontend bridge checks. Cross-builds do not launch or verify the Windows executables.
 
-| Target | Output directory for v1.2.1 |
+| Target | Output directory for v1.2.2 |
 | --- | --- |
-| macOS | `build/release/v1.2.1/` |
-| Windows native | `build/release/v1.2.1-windows-native/` |
+| macOS | `build/release/v1.2.2/` |
+| Windows native | `build/release/v1.2.2-windows-native/` |
 
 Each directory contains the installer, app ZIP, connector ZIP, `INSTALL.txt` and `SHA256SUMS.txt`. Both scripts stop if the output directory already exists. Neither publishes to GitHub.
 
@@ -385,6 +393,7 @@ Each directory contains the installer, app ZIP, connector ZIP, `INSTALL.txt` and
 | `npm run check -- agent` | Project access, passage lookup, citations, missing years, import retries, merge and undo with a test approval |
 | `npm run check -- layout` | Reading order, search positions and OCR corrections on a page with native text and two scanned columns |
 | `npm run check -- import` | BibTeX and RIS, mixed identifiers, key conflicts, undo, PDF attachment and retry after reopening |
+| `npm run check -- maintenance` | macOS version checks, installer digests and library removal safeguards using temporary data |
 | `npm run check:bib` | Project file updates, external edits, missing files and changes of destination |
 | `npm run check:word` | Citation groups and styles without Office |
 | `npm run check -- word` | With desktop Word running on Mac, insert and refresh citations, reopen a temporary manuscript and verify that making a submission copy leaves the original unchanged |

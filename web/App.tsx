@@ -578,8 +578,10 @@ function App() {
     setProjectName(undefined); go('project:'+name)
   })
   if (isNative && !storage) return <main className="library-start"><Spinner/></main>
-  const panel = storage && <Storage info={storage} busy={busy} notice={notice} notify={notify} close={()=>setSettings(false)} act={storageAction}/>
-  if (isNative && storage?.status !== 'ready') return panel
+  const panel = storage && <Storage info={storage} open={settings} busy={busy} notice={notice} notify={notify}
+    run={run} editing={()=>!!saveDraft.current || !!document.querySelector('.reader[data-editing="true"], .details.conflict')}
+    close={()=>setSettings(false)} act={storageAction}/>
+  if (isNative && storage?.status !== 'ready') return <>{panel}</>
   const libraryMenu:MenuEntry[] = [
     {label:'存储管理',icon:<Icon name="database"/>,onSelect:showSettings},
     ...(activeGrants?[{label:'结束所有本机授权',icon:<Icon name="close"/>,onSelect:()=>run('',async()=>{
@@ -587,6 +589,7 @@ function App() {
     })}] as MenuEntry[]:[])
   ]
   return <>
+    {panel}
     {opened && <Suspense fallback={<div className="center"><Spinner/></div>}>
       <Reader key={opened.id+JSON.stringify(reader?.hit)} paper={opened} hit={reader?.hit} onBack={()=>setReader(undefined)} onSave={save} notify={notify}/>
     </Suspense>}
@@ -757,7 +760,6 @@ function App() {
       </div>
       </SidebarInset>
     </SidebarProvider>
-    {settings && panel}
     <Modal className="import-dialog" open={importOpen} title={importText!==undefined?'粘贴标识符':'收录核对'} onOpenChange={open=>{if(!open)closeImport()}} footer={importText!==undefined ? <>
       <Button variant="filled" disabled={!importText.trim()||!!busy} onClick={()=>collectReferences(importText)}>开始查询</Button>
     </> : <>

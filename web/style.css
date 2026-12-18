@@ -291,3 +291,15 @@ h2 { font-size: 17px; color: var(--ink); font-weight: 580 }
 .storage-panel h3 { display: flex; align-items: center; justify-content: space-between }
 button.storage-previous { color: var(--accent); font-size: 13px; justify-self: start; margin-top: 2px }
 .storage-status { font-size: 13px; justify-content: center; overflow-wrap: anywhere; color: var(--accent) }
+.app-actions { display: flex; width: 100%; gap: 8px; align-items: center; flex-wrap: wrap; border-top: 1px solid var(--line); padding-top: 14px }
+.app-actions small { margin-right: auto; color: var(--muted); font-size: 12px }
+.lg-dialog.maintenance-dialog:not(.lg-modal) .lg-dialog-card.lg-glass { --lg-dialog-width: 420px }
+.maintenance-dialog .lg-dialog-actions:has(> :nth-child(3)) { flex-direction: row }
+.maintenance-dialog .lg-dialog-actions:has(> :nth-child(3)) > * { flex: 1 }
+.maintenance-dialog .storage-error { white-space: pre-line; max-height: 18vh; overflow-y: auto; user-select: text; -webkit-user-select: text }
+.maintenance-dialog .storage-error, .maintenance-dialog .storage-status { margin-top: 10px }
+.uninstall-libraries { display: grid; gap: 4px; max-height: 33vh; overflow-y: auto; text-align: left; margin-top: 10px }
+.uninstall-libraries label { display: flex; align-items: center; gap: 10px; padding: 10px; border-radius: 10px; background: #fff9; cursor: pointer }
+.uninstall-libraries label:has(:checked) { background: #d8404010 }
+.uninstall-libraries span { overflow-wrap: anywhere; min-width: 0; font-size: 13px; line-height: 1.5; color: var(--ink) }
+.uninstall-libraries small { color: var(--accent); margin-left: 8px; white-space: nowrap }

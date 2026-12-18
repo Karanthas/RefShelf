@@ -21,12 +21,20 @@ private func encodedPathSegment(_ value: String) -> String? {
     value.addingPercentEncoding(withAllowedCharacters: CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~")))
 }
 
-private enum TransferPolicy {
+enum TransferPolicy {
     case metadata(host: String)
     case pdf(originalHost: String)
+    case release(source: URL, asset: Bool)
 
     func validate(_ url: URL) throws -> URL {
         switch self {
+        case .release(let source, let asset):
+            guard url.absoluteString == source.absoluteString ||
+                  (asset && url.scheme == "https" && url.host == "release-assets.githubusercontent.com"
+                   && url.user == nil && url.password == nil && url.port == nil) else {
+                throw Problem("更新服务返回了未经授权的地址")
+            }
+            return url
         case .metadata(let host):
             guard url.scheme?.lowercased() == "https", url.host?.lowercased() == host,
                   url.user == nil, url.password == nil, url.port == nil || url.port == 443 else {
@@ -65,6 +73,7 @@ private final class RestrictedTransfer: NSObject, URLSessionDataDelegate, URLSes
             let configuration = URLSessionConfiguration.ephemeral
             configuration.timeoutIntervalForRequest = 15
             configuration.timeoutIntervalForResource = 30
+            if case .release(_, true) = policy { configuration.timeoutIntervalForResource = 300 }
             configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
             configuration.urlCache = nil
             configuration.httpCookieStorage = nil
@@ -172,7 +181,7 @@ private final class RestrictedTransfer: NSObject, URLSessionDataDelegate, URLSes
     }
 }
 
-private func requestData(_ url: URL, limit: Int, policy: TransferPolicy, accept: String) async throws -> (Data, HTTPURLResponse) {
+func requestData(_ url: URL, limit: Int, policy: TransferPolicy, accept: String) async throws -> (Data, HTTPURLResponse) {
     let checked = try policy.validate(url)
     var request = URLRequest(url: checked, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
     request.httpMethod = "GET"

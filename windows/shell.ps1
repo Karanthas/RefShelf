@@ -6,13 +6,17 @@ try {
     $request = [Console]::In.ReadToEnd() | ConvertFrom-Json
     if (-not $request -or -not ($request.action -is [string])) { throw 'Invalid shell request' }
 
-    if ($request.action -in @('openFiles', 'openFolder', 'saveFile', 'confirmMigration')) {
+    if ($request.action -in @('openFiles', 'openFolder', 'saveFile', 'confirmMigration', 'confirmUpdate')) {
         Add-Type -AssemblyName System.Windows.Forms
         [System.Windows.Forms.Application]::EnableVisualStyles()
     }
 
     $result = $null
     switch ($request.action) {
+        'confirmUpdate' {
+            $message = "下载并校验 RefShelf $($request.version) 的 Windows x64 安装包？成功后将退出 RefShelf 并启动安装程序。请先保存工作并退出 Agent。"
+            $result = [System.Windows.Forms.MessageBox]::Show($message, '安装更新', 'OKCancel', 'Question', 'Button2') -eq [System.Windows.Forms.DialogResult]::OK
+        }
         'confirmMigration' {
             $message = "来源：$($request.source)`n目标：$($request.target)`n`n复制完成并校验后，今后的修改只写入新位置。原库会保留，仍占用原磁盘空间。`n`n请在新库重新绑定项目书目自动更新。"
             $result = [System.Windows.Forms.MessageBox]::Show($message, '迁移当前库', 'OKCancel', 'Warning', 'Button2') -eq [System.Windows.Forms.DialogResult]::OK

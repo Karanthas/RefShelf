@@ -77,6 +77,9 @@ function packageApp() {
   const flag = native ? '/' : '-'
   run('makensis',[flag+'V2',flag+'INPUTCHARSET','UTF8',flag+'DAPP='+app,flag+'DVERSION='+version,
     flag+'DOUTPUT='+installer,flag+'DREMOVE_FILES='+remove,'windows/installer.nsi'])
+  // Only the ZIP needs a manifest. The installed copy has its own NSIS uninstaller.
+  const portableFiles = files.filter(f=>!f.dir).map(f=>[f.path,sha(join(app,...f.path.split('\\')))])
+  writeFileSync(join(app,'.refshelf-portable.json'),JSON.stringify({version, files:Object.fromEntries(portableFiles)}))
   const connector = 'RefShelf-Connector-'+JSON.parse(read('extension/manifest.json')).version+'.zip'
   run(seven,['a','-bso0','-tzip',join(downloads,name+'.zip'),basename(app)],work)
   run(seven,['a','-bso0','-tzip',join(downloads,connector),...['manifest.json','popup.js','popup.html','popup.css','refshelf.png'].map(f=>'extension/'+f)])

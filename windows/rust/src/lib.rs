@@ -8,6 +8,7 @@ pub mod attachment;
 pub mod bib;
 pub mod desktop;
 mod import;
+mod maintenance;
 mod network;
 mod queue;
 pub mod references;

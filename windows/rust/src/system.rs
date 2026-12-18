@@ -61,6 +61,10 @@ pub fn display_path(path: &Path) -> String {
 }
 
 pub fn local_library(path: &Path) -> Result<PathBuf> {
+    library_folder(path, false)
+}
+
+pub(crate) fn library_folder(path: &Path, _for_recycling: bool) -> Result<PathBuf> {
     ensure!(path.is_absolute(), "文献库路径无效");
     let root = path
         .canonicalize()
@@ -79,11 +83,15 @@ pub fn local_library(path: &Path) -> Result<PathBuf> {
         use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetVolumePathNameW};
         let name: Vec<_> = root.as_os_str().encode_wide().chain([0]).collect();
         let mut volume = vec![0u16; 32768];
-        // Both buffers are NUL terminated on success. Only fixed and removable drives qualify.
+        // The Windows recycle helper requires a fixed volume.
         ensure!(
             unsafe { GetVolumePathNameW(name.as_ptr(), volume.as_mut_ptr(), volume.len() as u32) }
-                != 0
-                && matches!(unsafe { GetDriveTypeW(volume.as_ptr()) }, 2 | 3),
+                != 0,
+            "无法核对磁盘位置"
+        );
+        let drive = unsafe { GetDriveTypeW(volume.as_ptr()) };
+        ensure!(
+            drive == 3 || (!_for_recycling && drive == 2),
             "请选择本机磁盘上的文献库目录"
         );
     }
@@ -179,24 +187,7 @@ pub fn shell(script: &str, args: &Value) -> Result<Value> {
     let payload = serde_json::to_vec(args)?;
     ensure!(payload.len() <= max, "系统请求过大");
     let script = fs::read_to_string(bundle()?.join("windows").join(script))?;
-    let mut cmd = Command::new(
-        PathBuf::from(std::env::var_os("SystemRoot").context("系统目录不可用")?)
-            .join("System32/WindowsPowerShell/v1.0/powershell.exe"),
-    );
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
-    let mut child = cmd
-        .args([
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-STA",
-            "-Command",
-            &script,
-        ])
+    let mut child = powershell(&script)?
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -218,4 +209,25 @@ pub fn shell(script: &str, args: &Value) -> Result<Value> {
         return Ok(Value::Null);
     }
     serde_json::from_slice(&out.stdout).context("系统返回无效结果")
+}
+
+pub(crate) fn powershell(script: &str) -> Result<Command> {
+    let mut cmd = Command::new(
+        PathBuf::from(std::env::var_os("SystemRoot").context("系统目录不可用")?)
+            .join("System32/WindowsPowerShell/v1.0/powershell.exe"),
+    );
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    cmd.args([
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-STA",
+        "-Command",
+        script,
+    ]);
+    Ok(cmd)
 }

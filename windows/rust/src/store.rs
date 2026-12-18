@@ -1008,7 +1008,7 @@ impl Store {
         Ok(())
     }
 
-    fn paper_files(&self) -> Result<Vec<String>> {
+    pub(crate) fn paper_files(&self) -> Result<Vec<String>> {
         let mut statement = self
             .db
             .prepare("SELECT id FROM papers WHERE pages>0 ORDER BY id")?;

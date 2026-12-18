@@ -69,6 +69,29 @@ fn metadata_type(url: &Url) -> Result<&'static str> {
     }
 }
 
+pub(crate) fn curl() -> Result<Command> {
+    let mut cmd = Command::new(
+        PathBuf::from(std::env::var_os("SystemRoot").context("找不到系统网络组件")?)
+            .join("System32/curl.exe"),
+    );
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    cmd.args([
+        "-q",
+        "--silent",
+        "--show-error",
+        "--globoff",
+        "--noproxy",
+        "*",
+        "--proto",
+        "=https",
+    ]);
+    Ok(cmd)
+}
+
 // Pin the resolved address on every hop. Never let curl follow a redirect itself.
 pub fn fetch(raw: &str, metadata: bool) -> Result<Vec<u8>> {
     let mut url = safe_url(raw)?;
@@ -79,8 +102,6 @@ pub fn fetch(raw: &str, metadata: bool) -> Result<Vec<u8>> {
     };
     let temp = tempfile::tempdir()?;
     let output = temp.path().join("response");
-    let curl = PathBuf::from(std::env::var_os("SystemRoot").context("找不到系统网络组件")?)
-        .join("System32/curl.exe");
     for _ in 0..5 {
         let accept = if metadata {
             metadata_type(&url)?
@@ -104,22 +125,8 @@ pub fn fetch(raw: &str, metadata: bool) -> Result<Vec<u8>> {
             IpAddr::V4(v) => v.to_string(),
             IpAddr::V6(v) => format!("[{v}]"),
         };
-        let mut cmd = Command::new(&curl);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000);
-        }
-        let response = cmd
+        let response = curl()?
             .args([
-                "-q",
-                "--silent",
-                "--show-error",
-                "--globoff",
-                "--noproxy",
-                "*",
-                "--proto",
-                "=https",
                 "--max-time",
                 "30",
                 "--max-filesize",

@@ -45,6 +45,9 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
     private var nextQuery = [String: Date]()
     private var ready = false
     private var switching = false
+    private var offeredVersion: String?
+    private var removalChoices = [String:String]()
+    private var pendingImports = 0
     private var generation = 0
     private let translator = Translator()
     nonisolated(unsafe) private let projectBib = ProjectBib()
@@ -273,9 +276,66 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
         }
         let text = args["text"] as? String ?? ""
         let id = args["id"] as? String ?? ""
+        if op == "checkUpdate" {
+            Task {
+                do {
+                    let release = try await UpdateRelease.latest()
+                    let skip = args["automatic"] as? Bool == true ? storage.defaults.string(forKey: "skippedUpdate") : nil
+                    let version = try release.newer(than: UpdateRelease.installed, skipping: skip)
+                    if let version {
+                        _ = try release.package(for: version, installed: UpdateRelease.installed)
+                        offeredVersion = version
+                    }
+                    reply(["version": version as Any? ?? NSNull()], nil)
+                } catch { reply(nil, error.localizedDescription) }
+            }
+            return
+        }
         guard !switching || op == "storageInfo" || op == "cancelTranslation" else { return reply(nil, "正在切换文献库") }
         var urls = [URL]()
         switch op {
+        case "skipUpdate", "installUpdate":
+            guard let version = args["version"] as? String, version == offeredVersion else {
+                return reply(nil, "请重新检查更新。")
+            }
+            if op == "skipUpdate" {
+                storage.defaults.set(version, forKey: "skippedUpdate")
+                return reply(true, nil)
+            }
+            guard pendingImports == 0 else { return reply(nil, "请等待文献下载完成。") }
+            switching = true
+            guard confirmMaintenance("安装 RefShelf \(version)？", details: "校验下载完成后将打开 macOS 安装器并退出 RefShelf。", action: "下载并安装")
+            else { switching = false; return reply(false, nil) }
+            Task {
+                do {
+                    let pkg = try await UpdateRelease.download(version)
+                    let installer = URL(fileURLWithPath: "/System/Library/CoreServices/Installer.app")
+                    do {
+                        _ = try await NSWorkspace.shared.open([pkg], withApplicationAt: installer, configuration: .init())
+                    } catch {
+                        try? fm.removeItem(at: pkg.deletingLastPathComponent())
+                        throw error
+                    }
+                    finishMaintenance(reply)
+                } catch { switching = false; reply(nil, error.localizedDescription) }
+            }
+            return
+        case "uninstallLibraries":
+            queue.async {
+                let choices = storage.removableLibraries()
+                DispatchQueue.main.async {
+                    self.removalChoices = choices
+                    reply(choices.keys.sorted(), nil)
+                }
+            }
+            return
+        case "uninstallApp":
+            guard let paths = args["libraries"] as? [String], Set(paths).count == paths.count,
+                  paths.allSatisfy({ removalChoices[$0] != nil }) else { return reply(nil, "请重新选择文献库。") }
+            guard pendingImports == 0 else { return reply(nil, "请等待文献下载完成。") }
+            switching = true
+            uninstall(paths, reply)
+            return
         case "storageSize":
             guard let root = storage.selected else { return reply(nil, "请打开文献库") }
             DispatchQueue.global(qos: .utility).async {
@@ -387,13 +447,80 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
         }
     }
 
+    private func finishMaintenance(_ reply: @escaping (Any?,String?) -> Void) {
+        translator.cancel()
+        queue.async {
+            self.library = nil
+            DispatchQueue.main.async {
+                reply(true, nil)
+                NSApp.terminate(nil)
+            }
+        }
+    }
+
+    private func uninstall(_ paths: [String], _ reply: @escaping (Any?,String?) -> Void) {
+        let choices = removalChoices
+        let app = Bundle.main.bundleURL
+        let detail = paths.isEmpty ? "保留全部文献库。" : "同时移到废纸篓的文献库（含附件和笔记）\n" + paths.joined(separator: "\n")
+        guard let identity = try? LibraryLocation.identity(app, directory: true) else {
+            switching = false
+            return reply(nil, "无法核对当前应用。")
+        }
+        guard confirmMaintenance("将 RefShelf 移到废纸篓并退出？", details: app.path + "\n\n" + detail, action: "移到废纸篓")
+        else { switching = false; return reply(false, nil) }
+        queue.async {
+            var moved = [String]()
+            do {
+                let target = try verifiedApplication()
+                guard try LibraryLocation.identity(target, directory: true) == identity else { throw Problem("应用已变化。") }
+                if !paths.isEmpty {
+                    try storage.withAccess(exclusive: true) {
+                        let locks = try storage.validateRemoval(paths, shown: choices)
+                        try withExtendedLifetime(locks) {
+                            for db in locks {
+                                let path = db.root.path
+                                try storage.recheckRemoval(db, identity: choices[path])
+                                let active = self.library?.root.path == path
+                                if active {
+                                    db.generation = self.library?.generation ?? ""
+                                    self.library = nil
+                                }
+                                do { try fm.trashItem(at: db.root, resultingItemURL: nil) }
+                                catch {
+                                    if active {
+                                        try db.run("ROLLBACK")
+                                        self.library = db
+                                    }
+                                    throw error
+                                }
+                                moved.append(path)
+                                storage.forgetRemovedLibrary(path)
+                            }
+                        }
+                    }
+                }
+                guard try LibraryLocation.identity(target, directory: true) == identity else { throw Problem("应用已变化。") }
+                try fm.trashItem(at: target, resultingItemURL: nil)
+                DispatchQueue.main.async { self.finishMaintenance(reply) }
+            } catch {
+                let result = moved.isEmpty ? "未移除任何文献库。" : "已移到废纸篓\n" + moved.joined(separator: "\n")
+                DispatchQueue.main.async {
+                    self.switching = false
+                    reply(nil, "卸载已停止。\(error.localizedDescription)\n" + result)
+                }
+            }
+        }
+    }
+
     // Network work never blocks the SQLite queue. Recheck both library identity and row revision on return.
     private func networkImport(_ op: String, _ args: JSON, _ reply: @escaping (Any?,String?) -> Void) {
+        pendingImports += 1
         let requestGeneration = generation
         let id = args["id"] as? String ?? ""
         let version = args["version"] as? Int ?? -1
         let token = args["token"] as? String ?? ""
         Task {
+            defer { pendingImports -= 1 }
             do {
                 guard requestGeneration == generation, !switching else { throw Problem("文献库已切换") }
                 let (db, row): (Library,JSON) = try await inLibrary { lib in
@@ -475,6 +602,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
                 guard urls.count == 2 else { throw Problem("请选择备份和恢复位置") }
                 root = try Library.newDirectory(urls[1], outside: library?.root)
                 try Library.restore(from: urls[0], to: root)
+                storage.rememberBackup(urls[0])
             } else if let url = urls.first {
                 root = url
             } else if let saved = storage.selected {
@@ -577,6 +705,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
             return jpeg.base64EncodedString()
         case "backup":
             try lib.backup(to: urls[0])
+            storage.rememberBackup(urls[0])
             UserDefaults.standard.set(urls[0], forKey: lastBackup)
             return true
         case "export", "markdown", "json":

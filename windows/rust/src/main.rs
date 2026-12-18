@@ -29,7 +29,8 @@ mod window {
     use serde_json::{Value, json};
     use std::{cell::RefCell, fs, path::PathBuf, ptr, sync::mpsc, thread};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        IsIconic, KillTimer, SW_RESTORE, SetForegroundWindow, SetTimer, ShowWindow,
+        IsIconic, KillTimer, PostMessageW, SW_RESTORE, SetForegroundWindow, SetTimer, ShowWindow,
+        WM_CLOSE,
     };
     use windows_webview::{
         EnvironmentOptions, HostResourceAccessKind, WebResourceResponse, WebView, WebViewWindow,
@@ -51,7 +52,11 @@ mod window {
             };
             let Some(out) = borrow.as_ref() else { return };
             for value in out.rx.try_iter().take(32) {
-                if value["event"] == "activate" {
+                if value["event"] == "exit" {
+                    unsafe {
+                        PostMessageW(out.hwnd, WM_CLOSE, 0, 0);
+                    }
+                } else if value["event"] == "activate" {
                     unsafe {
                         if IsIconic(out.hwnd) != 0 {
                             ShowWindow(out.hwnd, SW_RESTORE);

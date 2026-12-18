@@ -7,7 +7,9 @@ sources=(scripts/Check.swift)
 flags=(-swift-version 5)
 input="$work"
 agent_sources=(mac/Index.swift mac/Agent.swift mac/AgentChanges.swift mac/Evidence.swift)
-if [[ "${1:-}" == bib ]]; then
+if [[ "${1:-}" == maintenance ]]; then
+  sources=(mac/Maintenance.swift scripts/MaintenanceCheck.swift)
+elif [[ "${1:-}" == bib ]]; then
   sources=(mac/ProjectBib.swift scripts/ProjectBibCheck.swift)
 elif [[ "${1:-}" == word ]]; then
   node scripts/word-check.mjs "$work/fixture.json"

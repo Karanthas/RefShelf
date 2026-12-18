@@ -11,8 +11,8 @@
   <key>CFBundleURLSchemes</key><array><string>refshelf</string><string>paperreader</string></array>
   <key>CFBundleURLName</key><string>local.paperreader.evidence</string>
 </dict></array>
-<key>CFBundleShortVersionString</key><string>1.2.1</string>
-<key>CFBundleVersion</key><string>12</string>
+<key>CFBundleShortVersionString</key><string>1.2.2</string>
+<key>CFBundleVersion</key><string>13</string>
 <key>NSAppleEventsUsageDescription</key><string>在您选择的 Word 文稿中读取、插入和更新 RefShelf 引文，并生成投稿副本。</string>
 <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
 <key>LSMinimumSystemVersion</key><string>26.0</string>

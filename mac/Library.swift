@@ -55,6 +55,18 @@ struct LibraryLocation {
 
     var generation: String { defaults.string(forKey: "libraryGeneration") ?? "" }
 
+    // Paths alone would authorize a different library after a directory or database replacement.
+    static func identity(_ url: URL, directory: Bool) throws -> String {
+        var item = stat()
+        guard lstat(url.path, &item) == 0, item.st_mode & S_IFMT == (directory ? S_IFDIR : S_IFREG),
+              directory || item.st_nlink == 1 else { throw Problem("目录或文件已变化，请重新核对。") }
+        return "\(item.st_dev):\(item.st_ino):\(item.st_birthtimespec.tv_sec):\(item.st_birthtimespec.tv_nsec)"
+    }
+
+    static func libraryIdentity(_ root: URL) throws -> String {
+        try identity(root, directory: true) + "/" + identity(root.appendingPathComponent("library.sqlite"), directory: false)
+    }
+
     func requireActive(_ library: Library) throws {
         guard generation == library.generation, let selected,
               try Library.directory(selected).path == library.root.path else {
@@ -75,6 +87,13 @@ struct LibraryLocation {
         let saved = defaults.url(forKey: "libraryDirectory")
         let oldGeneration = generation
         let oldSource = defaults.url(forKey: "previousLibraryDirectory")
+        let oldHistory = defaults.dictionary(forKey: "libraryHistory") as? [String:String] ?? [:]
+        var history = oldHistory
+        if let oldSource, history[oldSource.path] == nil {
+            history[oldSource.path] = try? Self.libraryIdentity(oldSource)
+        }
+        history[next.root.path] = try? Self.libraryIdentity(next.root)
+        defaults.set(history, forKey: "libraryHistory")
         if switching {
             defaults.set(UUID().uuidString, forKey: "libraryGeneration")
             if previous != nil || saved?.path != next.root.path {
@@ -86,6 +105,7 @@ struct LibraryLocation {
             defaults.set(saved, forKey: "libraryDirectory")
             defaults.set(oldGeneration, forKey: "libraryGeneration")
             defaults.set(oldSource, forKey: "previousLibraryDirectory")
+            defaults.set(oldHistory, forKey: "libraryHistory")
             defaults.synchronize()
             throw Problem("无法保存文献库位置，请检查本机偏好设置。")
         }
@@ -179,7 +199,7 @@ final class Library {
         return target
     }
 
-    init(root: URL, create: Bool = true, validatingBackup: Bool = false) throws {
+    init(root: URL, create: Bool = true, validatingBackup: Bool = false, inspecting: Bool = false) throws {
         if create && !validatingBackup { try fm.createDirectory(at: root, withIntermediateDirectories: true) }
         self.root = try Self.directory(root)
         if !create {
@@ -195,7 +215,7 @@ final class Library {
             throw Problem("无法打开文献库，请检查文件和读写权限。")
         }
         db = handle
-        sqlite3_busy_timeout(db, 3000)
+        sqlite3_busy_timeout(db, inspecting ? 0 : 3000)
         try run("PRAGMA trusted_schema = OFF")
         try run("PRAGMA foreign_keys = ON")
         let version = try run("PRAGMA user_version").first?["user_version"] as? Int
@@ -204,6 +224,7 @@ final class Library {
                   try run("SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('papers','projects')").count == 2
             else { throw Problem("此目录不是可读写的 RefShelf 文献库") }
             try checkFilesDirectory()
+            if inspecting { return } // Never upgrade or create files during uninstall review.
         }
         if validatingBackup {
             guard version == 1,
