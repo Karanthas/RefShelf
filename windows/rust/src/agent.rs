@@ -266,6 +266,15 @@ impl<'a> Agent<'a> {
     }
 
     fn active(&mut self, permission: &str, ids: &[String]) -> Result<Grant> {
+        self.check_grant(permission, ids, &[])
+    }
+
+    fn check_grant(
+        &mut self,
+        permission: &str,
+        ids: &[String],
+        trashed: &[String],
+    ) -> Result<Grant> {
         if let Err(error) = self.check_library() {
             self.revoke();
             return Err(error);
@@ -279,7 +288,11 @@ impl<'a> Agent<'a> {
             bail!("Agent 授权已过期或已撤销")
         }
         let members = self.members(&grant.project)?;
-        if grant.ids.iter().any(|id| !members.contains(id)) {
+        if grant
+            .ids
+            .iter()
+            .any(|id| !members.contains(id) && !trashed.contains(id))
+        {
             self.revoke();
             bail!("授权范围已变化，请重新授权")
         }
@@ -1193,8 +1206,8 @@ impl<'a> Agent<'a> {
                 "status":status
             });
             if apply && status == "ready" {
-                for f in &fields {
-                    primary[f["field"].as_str().unwrap()] = f["source"].clone()
+                for (field, value) in merge_fills(&result) {
+                    primary[field] = value.clone()
                 }
                 let actor = format!("agent:{}", grant.client);
                 let a = self.store.call("save", &json!({"paper":primary}), &actor)?;
@@ -1307,8 +1320,9 @@ impl<'a> Agent<'a> {
         self.store.db.execute_batch("BEGIN IMMEDIATE")?;
         let result = (|| {
             let mut output = vec![];
+            let mut trashed = vec![];
             for item in record["items"].as_array().cloned().unwrap_or_default() {
-                self.active(&kind, &[])?;
+                self.check_grant(&kind, &[], &trashed)?;
                 let key = reversal_key(&kind, &item);
                 let already_reversed = record["reversed"].get("at").is_some()
                     || record["reversed"].get(&key).is_some();
@@ -1318,6 +1332,9 @@ impl<'a> Agent<'a> {
                     self.reverse(&kind, &item, &operation, &grant)?
                 };
                 if status == "undone" {
+                    if kind == "import" {
+                        trashed.push(string(&item, "id", 128)?);
+                    }
                     if !record["reversed"].is_object() || record["reversed"].get("at").is_some() {
                         record["reversed"] = json!({});
                     }
@@ -1336,11 +1353,14 @@ impl<'a> Agent<'a> {
                 }
                 output.push(value)
             }
-            self.store.db.execute(
-                "UPDATE agent_operations SET response=? WHERE operation_id=?",
-                params![record.to_string(), operation],
-            )?;
-            self.active(&kind, &[])?;
+            if self.store.db.execute(
+                "UPDATE agent_operations SET response=? WHERE operation_id=? AND response=?",
+                params![record.to_string(), operation, response],
+            )? != 1
+            {
+                bail!("操作记录已变化，请重试")
+            }
+            self.check_grant(&kind, &[], &trashed)?;
             self.store.db.execute_batch("COMMIT")?;
             Ok(
                 json!({"operationID":operation,"kind":kind,"project":grant.project,"items":output,"created":created,"client":record["client"]}),
@@ -1411,12 +1431,9 @@ impl<'a> Agent<'a> {
             {
                 return Ok("conflict");
             }
-            for f in item["fields"].as_array().cloned().unwrap_or_default() {
-                if f["action"] == "fill"
-                    && f["before"] == ""
-                    && target[f["field"].as_str().unwrap()] == f["source"]
-                {
-                    target[f["field"].as_str().unwrap()] = json!("")
+            for (field, value) in merge_fills(item) {
+                if target[field] == *value {
+                    target[field] = json!("")
                 }
             }
             let actor = format!("agent:{}", grant.client);
@@ -1427,6 +1444,21 @@ impl<'a> Agent<'a> {
         }
         Ok("skipped")
     }
+}
+
+fn merge_fills(item: &Value) -> impl Iterator<Item = (&str, &Value)> {
+    item["fields"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|f| {
+            let key = f["field"].as_str()?;
+            (f["action"] == "fill"
+                && f["before"] == ""
+                && matches!(key, "authors" | "year" | "journal")
+                && f["source"].as_str().is_some_and(|s| !s.is_empty()))
+            .then_some((key, &f["source"]))
+        })
 }
 
 fn merge(left: &Value, right: Value) -> Value {

@@ -18,27 +18,132 @@ pub fn preferences(base: &Path) -> Result<Value> {
     match fs::read(base.join("Preferences/host.json")) {
         Ok(bytes) => {
             let prefs: Value = serde_json::from_slice(&bytes).context("文献库设置损坏")?;
-            ensure!(
-                prefs.is_object() && prefs["library"].is_string(),
-                "文献库设置无效"
-            );
+            ensure!(prefs.is_object(), "文献库设置无效");
             Ok(prefs)
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            Ok(json!({"library":base.join("Library")}))
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({})),
         Err(e) => Err(e.into()),
     }
 }
 
+pub fn selected_path(base: &Path, prefs: &Value) -> Result<Option<PathBuf>> {
+    if let Some(saved) = prefs.get("library") {
+        let path = PathBuf::from(saved.as_str().context("文献库路径无效")?);
+        ensure!(path.is_absolute(), "文献库路径无效");
+        return Ok(Some(path));
+    }
+    let default = base.join("Library");
+    Ok(default
+        .join("library.sqlite")
+        .try_exists()?
+        .then_some(default))
+}
+
 pub fn library_path(base: &Path) -> Result<PathBuf> {
-    let prefs = preferences(base)?;
-    let path = PathBuf::from(prefs["library"].as_str().context("文献库路径无效")?);
+    let path = selected_path(base, &preferences(base)?)?.context("请先在 RefShelf 中打开文献库")?;
     ensure!(
-        path.is_absolute() && path.join("library.sqlite").is_file(),
-        "请先在 RefShelf 中打开文献库"
+        path.join("library.sqlite").is_file(),
+        "找不到已保存的文献库，请检查磁盘和目录"
     );
     Ok(path)
+}
+
+pub fn save_preferences(base: &Path, prefs: &Value) -> Result<()> {
+    let dir = base.join("Preferences");
+    fs::create_dir_all(&dir)?;
+    atomic_write(&dir.join("host.json"), &serde_json::to_vec(prefs)?)
+}
+
+// Canonical Windows paths use the verbatim prefix, which Explorer does not display.
+pub fn display_path(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    text.strip_prefix(r"\\?\").unwrap_or(&text).to_owned()
+}
+
+pub fn local_library(path: &Path) -> Result<PathBuf> {
+    ensure!(path.is_absolute(), "文献库路径无效");
+    let root = path
+        .canonicalize()
+        .context("找不到文献库，请检查磁盘和目录")?;
+    ensure!(
+        root.is_dir() && root.parent().is_some(),
+        "请选择文献库目录，不能使用磁盘根目录"
+    );
+    ensure!(
+        !overlap(&root, &bundle()?.canonicalize()?),
+        "文献库不能与程序目录重叠"
+    );
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetVolumePathNameW};
+        let name: Vec<_> = root.as_os_str().encode_wide().chain([0]).collect();
+        let mut volume = vec![0u16; 32768];
+        // Both buffers are NUL terminated on success. Only fixed and removable drives qualify.
+        ensure!(
+            unsafe { GetVolumePathNameW(name.as_ptr(), volume.as_mut_ptr(), volume.len() as u32) }
+                != 0
+                && matches!(unsafe { GetDriveTypeW(volume.as_ptr()) }, 2 | 3),
+            "请选择本机磁盘上的文献库目录"
+        );
+    }
+    Ok(root)
+}
+
+pub fn overlap(a: &Path, b: &Path) -> bool {
+    let within = |child: &Path, parent: &Path| {
+        child.ancestors().any(|p| {
+            p == parent || (cfg!(windows) && p.as_os_str().eq_ignore_ascii_case(parent.as_os_str()))
+        })
+    };
+    within(a, b) || within(b, a)
+}
+
+pub fn storage_size(root: &Path) -> Result<u64> {
+    let mut total = 0;
+    for item in root.read_dir()? {
+        let item = item?;
+        let kind = item.file_type()?;
+        if kind.is_file() {
+            total += item.metadata()?.len();
+        } else if kind.is_dir() && item.path().canonicalize()? == item.path() {
+            total += storage_size(&item.path())?;
+        }
+    }
+    Ok(total)
+}
+
+#[cfg(windows)]
+pub fn check_space(target: &Path, required: u64) -> Result<()> {
+    use std::{os::windows::ffi::OsStrExt, ptr::null_mut};
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let name: Vec<_> = target.as_os_str().encode_wide().chain([0]).collect();
+    let mut available = 0;
+    // Request the caller's quota-aware byte count for this directory.
+    ensure!(
+        unsafe { GetDiskFreeSpaceExW(name.as_ptr(), &mut available, null_mut(), null_mut()) } != 0,
+        "无法检查目标磁盘可用空间"
+    );
+    ensure!(available >= required, "目标磁盘空间不足，请选择其他目录");
+    Ok(())
+}
+
+// Agents hold a shared lock only for startup or a single request. Idle MCP
+// sessions cannot prevent a switch, and have to recheck the saved generation.
+pub fn session_lock(base: &Path, exclusive: bool) -> Result<fs::File> {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(base.join("library-session.lock"))?;
+    let result = if exclusive {
+        file.try_lock()
+    } else {
+        file.try_lock_shared()
+    };
+    result.context("文献库正忙，请结束相关任务后重试")?;
+    Ok(file)
 }
 
 pub fn atomic_write(path: &Path, data: &[u8]) -> Result<()> {

@@ -59,14 +59,14 @@ private func encoded(_ value: JSON) -> String {
 
 @MainActor
 private final class Transport: NSObject {
-    let root: URL?
+    let storage: LibraryLocation
     private let parent = getppid()
     private var library: Library?
     private var agent: Agent?
     private var indicator: NSStatusItem?
     private var timer: Timer?
 
-    init(root: URL?) { self.root = root }
+    init(storage: LibraryLocation) { self.storage = storage }
 
     @objc private func revoke() {
         timer?.invalidate()
@@ -83,7 +83,7 @@ private final class Transport: NSObject {
     }
 
     private func confirm(_ grant: AgentGrant) -> Bool {
-        guard let root, let snapshot = try? library?.snapshot(), let papers = snapshot["papers"] as? [JSON] else { return false }
+        guard let root = library?.root, let snapshot = try? library?.snapshot(), let papers = snapshot["papers"] as? [JSON] else { return false }
         let titles = Dictionary(uniqueKeysWithValues:papers.compactMap { paper -> (String,String)? in
             guard let id = paper["id"] as? String else { return nil }
             return (id, displayLine(paper["title"] as? String ?? "（题名缺失）"))
@@ -149,13 +149,27 @@ private final class Transport: NSObject {
             revoke()
             return ["ended":true]
         }
+        return try storage.withAccess {
+            if let library {
+                do { try storage.requireActive(library) }
+                catch {
+                    revoke()
+                    guard args["op"] as? String == "authorize" else { throw error }
+                }
+            }
+            return try performRequest(args)
+        }
+    }
+
+    private func performRequest(_ args: JSON) throws -> JSON {
         if agent == nil {
             guard args["op"] as? String == "authorize" else { throw Problem("当前任务未授权") }
-            guard let root, FileManager.default.fileExists(atPath:root.appendingPathComponent("library.sqlite").path)
+            guard let root = storage.selected, FileManager.default.fileExists(atPath:root.appendingPathComponent("library.sqlite").path)
             else { throw Problem("请先在桌面端打开文献库") }
-            let db = try Library(root:root)
+            let db = try Library(root:root, create: false)
+            db.generation = storage.generation
             library = db
-            agent = Agent(library:db)
+            agent = Agent(library:db, storage:storage)
         }
         let app = NSRunningApplication(processIdentifier:parent)?.localizedName ?? "本机进程"
         var input = args
@@ -223,10 +237,10 @@ private final class Transport: NSObject {
 }
 
 @MainActor
-func runAgent(mcp: Bool, root: URL?) {
+func runAgent(mcp: Bool, storage: LibraryLocation) {
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
-    let transport = Transport(root:root)
+    let transport = Transport(storage:storage)
     DispatchQueue.global(qos:.userInitiated).async {
         while let line = readLine() {
             if let response = DispatchQueue.main.sync(execute:{ transport.line(line, mcp:mcp) }) {

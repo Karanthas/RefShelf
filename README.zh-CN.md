@@ -2,34 +2,38 @@
 
 # RefShelf 中文快速指南
 
-[English README](README.md) · [安装与恢复速查](INSTALL.txt) · [备份与恢复](#备份与恢复)
+[English README](README.md) · [v1.2.0 发布说明](RELEASE_NOTES_v1.2.0.md) · [安装与恢复速查](INSTALL.txt) · [备份与恢复](#备份与恢复)
 
 RefShelf 将文献和笔记保存在本机。你可以在整个文献库中查一句话，点进原页，选中段落写笔记。两个版本都支持先收题录、稍后补 PDF，以及按任务授权的本地工具。
 
+本指南适用于本地打包的 v1.2.0。该版本暂未上传 GitHub，[GitHub Releases](https://github.com/Karanthas/RefShelf/releases/latest) 仍指向最后公开版本。
+
 ## 在 Windows 上使用
 
-1.1.0 原生版面向 Windows x64，使用 Rust 与 WebView2 Evergreen Runtime。安装目录为 `%LOCALAPPDATA%\Programs\RefShelf Native`，不会覆盖旧版程序；文献库和 Preferences 继续使用 `%LOCALAPPDATA%\RefShelf`。
+Windows x64 原生版需要 WebView2 Evergreen Runtime。向导默认把程序安装在 `%LOCALAPPDATA%\Programs\RefShelf Native`，也可选择单独的可写空目录。升级沿用原目录。要换盘，先卸载程序，再选新目录安装。卸载会保留库、备份和偏好。MCP 客户端使用绝对路径时，请把 `refshelf-agent.exe` 改为新路径并保留 `--mcp`。
 
-安装前先备份文献库、Preferences、项目 `.bib` 和 Word 文稿，再退出旧版 RefShelf 及所有 RefShelf Agent 进程。原生安装包为 `RefShelf-1.1.0-Windows-x64.exe`；也可完整解压同名应用 ZIP 后打开 `RefShelf.exe`。旧包独立保留。原生包目前未在线发布。
+安装前先备份文献库、Preferences、项目 `.bib` 和 Word 文稿，再退出旧版 RefShelf 及所有 RefShelf Agent 进程。运行本地安装包 [RefShelf-1.2.0-Windows-x64.exe](build/release/RefShelf-v1.2.0-Release/RefShelf-1.2.0-Windows-x64.exe)，或完整解压 [Windows ZIP](build/release/RefShelf-v1.2.0-Release/RefShelf-1.2.0-Windows-x64.zip) 后打开 `RefShelf.exe`。Windows 包未签名，也尚未在 Windows 实机验证。
 
 - **收录**　拖入 PDF 或文件夹，按 Ctrl+O 选择 PDF。在 PDF 按钮旁展开菜单，可导入 BibTeX、RIS，或粘贴 DOI、arXiv ID 和 PMID。核对后确认收录。失败的条目可在「待核对」里单独重试。稍后补 PDF 时保留原引用键。
-- **阅读**　在文献库按 Ctrl+F 查全库，在阅读器里按同一快捷键查当前论文。PDF 使用 PDFium，扫描页由 Tesseract 识别，随包提供英文和简体中文两种数据。选中英文后按 Ctrl+Enter，优先使用可用的本机 Translator；可选 Argos 适配器见 [Windows 原生说明](windows/rust/README.md)。
+- **阅读**　在文献库按 Ctrl+F 查全库，在阅读器里按同一快捷键查当前论文。阅读器使用本地 PDF.js Viewer，后台由 PDFium 提取正文，扫描页由 Tesseract 识别，随包提供英文和简体中文两种数据。选中英文后按 Ctrl+Enter，优先使用可用的本机 Translator；可选 Argos 适配器见 [Windows 原生说明](windows/rust/README.md)。
 - **引用与导出**　选中文献后按 Ctrl+Shift+C 复制 LaTeX 引用命令。还可以导出 BibTeX、BibLaTeX、正文 Markdown 和带原页坐标的 JSON。
 - **备份**　默认文献库位于 `%LOCALAPPDATA%\RefShelf\Library`，卸载时保留。升级或换电脑前，请先[备份文献库](#备份与恢复)。
 
 [CLI 和 MCP](mac/Contract.md) 使用上次打开的库。每次授权限定一个项目，最长十分钟。可在文献库菜单「结束所有本机授权」。项目建好后可以关闭阅读器。收录新 PDF 后，对新文献 ID 授予读取权限，即可直接查原文。指定页码时优先索引该页，查章节或证据时每次最多补两页。持有全文权限的 `fulltext` 请求会处理剩余待索引页。
 
+若用 Windows v1.1.0 的 Agent 合并过条目，请对照操作记录核实主条目题名、年份等字段。v1.2.0 不会批量改写历史合并。
+
 自动测试覆盖核心 Rust 路径和前端桥。Windows 实机安装、原生渲染组件、外部链接唤起、系统对话框、OCR、真实划译和 Word 集成均暂缓验证。
 
 ## 在 Mac 上使用
 
-从 [GitHub Releases](https://github.com/Karanthas/RefShelf/releases/latest) 下载 `.pkg` 安装，或解压名称含 `macOS` 的 ZIP 后把应用拖进「应用程序」。本指南适用于 RefShelf 1.1.0，已发布版本的功能以发布说明为准。
+打开本地 [RefShelf-1.2.0-macOS-arm64.pkg](build/release/RefShelf-v1.2.0-Release/RefShelf-1.2.0-macOS-arm64.pkg) 安装，或解压 [macOS ZIP](build/release/RefShelf-v1.2.0-Release/RefShelf-1.2.0-macOS-arm64.zip) 后把应用拖进「应用程序」。该构建采用本地临时签名，未公证。
 
-如果只有源码，先按下方的[构建步骤](#开发)生成 `build/RefShelf.app`。当前构建面向 Apple Silicon 和 macOS 26，采用本地临时签名，未公证。新用户的默认文献库位于 `~/Library/Application Support/RefShelf/我的文献库`。用过 Paper Reader 的用户可继续使用原位置的文献库和旧的原文链接。
+当前构建面向 Apple Silicon 和 macOS 26 或更高版本。如果只有源码，先按下方的[构建步骤](#开发)生成 `build/RefShelf.app`。新用户的默认文献库位于 `~/Library/Application Support/RefShelf/我的文献库`。用过 Paper Reader 的用户可继续使用原位置的文献库和旧的原文链接。
 
 - 拖入 PDF 或文件夹，或按 ⌘O。切到项目后导入，会将文献加入该项目。收件箱显示尚未加入任何项目的文献。
 - 点题名阅读，点 ⓘ 改书目。⌘F 在书库里查题名、作者、标签、引用键、批注和正文。识别完成后，搜索结果会显示页码，点开即可定位。
-- 在 PDF 内按 ⌘F 搜索当前论文，⌘G 和 ⇧⌘G 切换命中。滚动可连续阅读，点缩放比例适应窗口宽度。点列表图标可查看 PDF 自带目录。
+- 在 PDF 内按 ⌘F 搜索当前论文，⌘G 和 ⇧⌘G 切换命中。点「适宽」「整页」或在倍率菜单选 100%。PageUp / PageDown 每次滚动约九成屏。点目录或文内引用跳转后，点「返回上一处」回到原文。
 - 在项目中点笔记图标，或在「批注与笔记」里筛选项目。点摘录回到原页，点链条图标复制原文链接。勾选多段后可复制带出处的 Markdown、复制引用键、按 ⇧⌘C 合引或导出书目。同一篇论文只计一次。
 - 选中文字可复制、高亮、写笔记或按 ⌘↩ 划译。缺少英中语言包时，系统会请求下载。选区只交给本机翻译。扫描页可用框选工具或「OCR 校对」。
 - 右键点文献可打开操作菜单。用勾选框批量整理。项目右上角的「…」可导出当前筛选结果或所选条目的 BibTeX、BibLaTeX。条目自己的「…」可复制 `\cite{}`，或导出 Markdown 和定位 JSON。
@@ -85,15 +89,19 @@ Mac 版已用 Word 16.85.2 实测中英合引、重开更新和静态副本。Wi
 
 ## 备份与恢复
 
-升级前先备份，再退出 RefShelf。点左下角库名旁的 **…**，选「定位当前文献库」找到原目录。工作库放在本机磁盘上，两个副本各自保存改动。当前版本不支持 NAS 同步。
+首次使用可确认默认位置、另选位置新建或打开已有库。以后从侧栏「设置」或库名旁的 **… → 存储管理** 查看路径，点「打开文件夹」定位。Mac 也可按 ⌘,。磁盘断开时，接回后点「重试」，或用「重新定位」找到原库。
+
+- **新建空库** 只创建空白库，原库和论文留在原处。
+- **迁移当前库** 会复制题录、托管 PDF、项目、批注、笔记和索引。Mac 输入新目录名，Windows 选择空目录。校验后自动切到新库。「打开原目录」可核对旧副本。它仍占用磁盘空间，之后两份库各自保存改动。
+- **旧版换盘** 先按下面的步骤备份到库外，再恢复到另一空目录。工作库请放在本机磁盘，当前不支持 NAS 同步。
 
 1. **创建独立备份**　选「备份文献库」，把快照保存在库外，最好另存到其他磁盘。Mac 输入一个新目录名，Windows 选择一个空目录。「定位最近备份」会显示这台电脑上最近一次保存的备份。
 2. **恢复副本**　选「从备份恢复副本」。上次的库打不开时，启动页也有这个按钮。先选含 `library.sqlite` 和 `files` 的完整备份目录。再在原库和备份以外选择目标，Mac 输入新目录名，Windows 另选一个空目录。
-3. **核对与切换**　数据库和 PDF 校验通过后，RefShelf 自动打开副本。核对左下角库名，打开一篇文献查看批注。若要切回原库，在 Mac 选「打开文献库」，在 Windows 选「打开本机文献库」，然后选择原来的工作目录。校验失败时，保留备份并改选另一份完整快照。
+3. **核对与切换**　数据库和 PDF 校验通过后，RefShelf 自动打开副本。核对左下角库名，打开一篇文献查看批注。若要切回原库，点「打开已有库」并选择原工作目录。校验失败时，保留备份并改选另一份完整快照。
 
 请保留整个备份目录。数据库包含题录、项目、标签、笔记、批注和引用键，`files` 保存托管 PDF。旧版升级产生的 `library.sqlite-before-import-…` 只有数据库。原始 PDF 仍在原位置，直接替换托管附件会导致校验失败。
 
-Word 稿件和导出的 `.bib` 文件请另行备份。恢复后需要为副本重新开启项目书目自动更新。Mac 的阅读位置和缩放比例保存在本机偏好设置中。
+迁移和恢复都不会移动导入来源、Word 文稿或外部 `.bib`。请另行备份这些文件，在新库重新绑定项目书目自动更新。偏好与缓存留在本机用户目录。
 
 ## 开发
 
@@ -105,7 +113,7 @@ Word 稿件和导出的 `.bib` 文件请另行备份。恢复后需要为副本�
 
 `npm run check:word` 检查引文与样式，无须 Office。在 Mac 上打开桌面版 Word 后，`npm run check -- word` 会新建临时样稿，验证保存重开、刷新、光标位置和投稿副本，最后输出样稿目录。
 
-原生包可在 Windows x64 上使用 MSVC、Node.js 24、7-Zip、Bash 和 NSIS 构建，也可在 macOS 上用 LLVM-MinGW 交叉构建。`npm run check:windows` 运行核心 Rust 测试和前端桥检查，`npm run release:windows` 调用 `scripts/windows-release.mjs`，输出到 `build/release/v1.1.0-windows-native/`。旧包和已有目录保留，脚本不会发布到 GitHub，也不代表完成 Windows 真机验证。
+原生包可在 Windows x64 上使用 MSVC、Node.js 24、7-Zip、Bash 和 NSIS 构建，也可在 macOS 上用 LLVM-MinGW 交叉构建。`npm run check:windows` 运行核心 Rust 测试和前端桥检查，`npm run release:windows` 调用 `scripts/windows-release.mjs`，输出到 `build/release/v1.2.0-windows-native/`。旧包和已有目录保留，脚本不会发布到 GitHub，也不代表完成 Windows 真机验证。
 
 需要 Node 24、npm 和装有 macOS 26 SDK 的 Xcode。在项目根目录运行以下命令。
 

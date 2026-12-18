@@ -17,13 +17,28 @@ struct AgentGrant {
 
 final class Agent {
     let library: Library
+    private let storage: LibraryLocation?
     private(set) var approvedHashes: [String: String] = [:]
     var importedIDs = Set<String>()
     private var grant: AgentGrant?
     private let allowedPermissions: Set<String> = ["metadata", "evidence", "fulltext", "bib", "year", "import", "merge"]
     private let metadataFields = ["id", "key", "title", "authors", "year", "doi", "journal", "version", "pages"]
 
-    init(library: Library) { self.library = library }
+    init(library: Library, storage: LibraryLocation? = nil) {
+        self.library = library
+        self.storage = storage
+    }
+
+    private func checkLibrary() throws {
+        do { try storage?.requireActive(library) }
+        catch { revoke(); throw error }
+    }
+
+    func commit() throws {
+        try checkLibrary()
+        guard let grant, grant.expires > Date() else { revoke(); throw Problem("Agent 授权已结束") }
+        try library.run("COMMIT")
+    }
 
     func revoke() {
         grant = nil
@@ -33,8 +48,9 @@ final class Agent {
 
     func request(_ args: JSON, approve: (AgentGrant) -> Bool) throws -> JSON {
         guard let op = args["op"] as? String else { throw Problem("缺少 Agent 操作") }
-        if op == "authorize" { return try authorize(args, approve: approve) }
         if op == "end" { revoke(); return ["ended": true] }
+        try checkLibrary()
+        if op == "authorize" { return try authorize(args, approve: approve) }
 
         switch op {
         case "search": return try search(args)
@@ -107,6 +123,7 @@ final class Agent {
         }
         guard proposed.expires > Date(), try ids.isSubset(of: projectMembers(project))
         else { throw Problem("授权范围已变化，请重新授权") }
+        try checkLibrary()
         grant = proposed
         approvedHashes = hashes
         importedIDs.removeAll()
@@ -275,7 +292,7 @@ final class Agent {
                 let record = try yearReceipt(prior)
                 guard prior["digest"] as? String == digest, let results = record["items"] as? [JSON]
                 else { throw Problem("操作编号已用于不同内容") }
-                try library.run("COMMIT")
+                try commit()
                 return ["operationID":operationID, "items":results]
             }
             var results: [JSON] = []
@@ -305,7 +322,7 @@ final class Agent {
             try library.run("INSERT INTO agent_operations(operation_id,kind,digest,response,created) VALUES(?,?,?,?,?)",
                             [operationID, "apply", digest, try encode(response), Date().timeIntervalSince1970])
             _ = try active("year", ids: items.map(\.id))
-            try library.run("COMMIT")
+            try commit()
             return ["operationID":operationID, "items":results]
         } catch {
             _ = try? library.run("ROLLBACK")
@@ -342,7 +359,7 @@ final class Agent {
                 results.append(["id": id, "status": "undone", "version": saved["version"] as? Int ?? version + 1])
             }
             _ = try active("year", ids: ids)
-            try library.run("COMMIT")
+            try commit()
             return ["operationID": operationID, "items": results]
         } catch {
             _ = try? library.run("ROLLBACK")

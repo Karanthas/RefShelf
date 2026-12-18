@@ -244,6 +244,19 @@ fn output(store: &Store, project: &str, format: &str, supplied: Option<&Value>) 
             .to_owned())
     }
 }
+// An empty folder can reuse the path of a library that was moved away.
+// Its old bindings must never drive exports for the new occupant.
+pub(crate) fn detach_reused_path(base: &Path, library: &Path) -> Result<()> {
+    let path = base.join("Preferences/project-bib.json");
+    let mut config = read_settings(&path)?;
+    let bindings = config["bindings"].as_array_mut().unwrap();
+    let before = bindings.len();
+    bindings.retain(|binding| !same_path(&binding["library"], library));
+    if bindings.len() != before {
+        write_settings(&path, &config)?;
+    }
+    Ok(())
+}
 fn read_settings(path: &Path) -> Result<Value> {
     if !path.exists() {
         return Ok(json!({"version":1,"bindings":[]}));

@@ -7,6 +7,8 @@ class Host extends EventTarget {
     this.calls.push(frame)
     if (frame.message.op === 'lookupMetadata' && this.holdLookup) return this.held.push(frame)
     if (frame.message.op === 'openLibrary') return this.held.push(frame)
+    if (frame.message.op === 'migrateLibrary') return this.held.push(frame)
+    if (frame.message.op === 'storageInfo') return queueMicrotask(() => this.reply(frame, {status:'ready'}, 2))
     queueMicrotask(() => this.reply(frame, this.value(frame.message)))
   }
   value(message) {
@@ -15,6 +17,7 @@ class Host extends EventTarget {
     if (message.op === 'lookupMetadata') return JSON.stringify({status:'ok',message:{DOI:'10.1234/bridge',title:['Bridge'],URL:'https://doi.org/10.1234/bridge'}})
     if (message.op === 'stageReferences') return message.rows.map((row, index) => ({...row, token:message.token ?? `token-${index}`}))
     if (message.op === 'openLibrary') return {name:'Other'}
+    if (message.op === 'snapshot') return {name:'Migrated'}
     return null
   }
   reply(frame, value, generation = frame.generation) {
@@ -56,4 +59,14 @@ await switching
 await assert.rejects(lookup, /切换/)
 assert.equal(host.calls.filter(({message}) => message.op === 'stageReferences' && message.token === 'old').length, 0)
 
-console.log('Windows reference bridge passed: import, web handoff and cross-library cancellation')
+// Simulate a committed migration whose WebView reply never arrived.
+const schedule = globalThis.setTimeout
+let timeout
+globalThis.setTimeout = (fn, ms) => { assert.equal(ms,600000); timeout = fn }
+const migration = call({op:'migrateLibrary'})
+globalThis.setTimeout = schedule
+timeout()
+assert.equal((await migration).name, 'Migrated')
+assert.equal(host.calls.at(-1).generation, 2)
+assert.equal(host.calls.filter(({message}) => message.op === 'migrateLibrary').length, 1)
+console.log('Windows bridge passed: import, web handoff, cancellation and migration recovery')

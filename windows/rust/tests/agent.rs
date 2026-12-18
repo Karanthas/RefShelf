@@ -283,10 +283,16 @@ fn merge_plan_apply_and_legacy_keyed_undo_roundtrip() -> anyhow::Result<()> {
     let applied = agent
         .request(&json!({"op":"apply","kind":"merge","operationID":"merge-1","items":[item]}))?;
     assert_eq!(applied["items"][0]["status"], "merged");
-    assert_eq!(store.paper(target_id)?["authors"], "Ada Lee");
+    let saved = store.paper(target_id)?;
+    assert_eq!(saved["title"], "Target");
+    assert_eq!(saved["authors"], "Ada Lee");
+    assert_eq!(saved["year"], "2024");
     let undone = agent.request(&json!({"op":"undo","operationID":"merge-1"}))?;
     assert_eq!(undone["items"][0]["status"], "undone");
-    assert_eq!(store.paper(target_id)?["authors"], "");
+    let restored = store.paper(target_id)?;
+    assert_eq!(restored["title"], "Target");
+    assert_eq!(restored["authors"], "");
+    assert_eq!(restored["year"], "");
     let response: String = store.db.query_row(
         "SELECT response FROM agent_operations WHERE operation_id='merge-1'",
         [],

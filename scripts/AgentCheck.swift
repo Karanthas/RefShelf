@@ -25,7 +25,12 @@ struct AgentCheck {
     static func main() throws {
         guard CommandLine.arguments.count == 2 else { throw Problem("用法: AgentCheck <临时目录>") }
         let temp = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true).resolvingSymlinksInPath()
+        let suite = "RefShelf.AgentCheck." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let storage = LibraryLocation(defaults: defaults, support: temp)
         let library = try Library(root: temp.appendingPathComponent("agent-library"))
+        defaults.set(library.root, forKey: "libraryDirectory")
         let project = "Agent Check"
         try library.addProject(project)
         try library.addProject("Other Project")
@@ -53,7 +58,7 @@ struct AgentCheck {
         target = try library.save(target)
         source = try library.save(source)
 
-        let agent = Agent(library: library)
+        let agent = Agent(library: library, storage: storage)
         var approvals = 0
         let authorized = try agent.request([
             "op": "authorize", "client": "AgentCheck", "project": project, "ids": [a, b],
@@ -153,6 +158,9 @@ struct AgentCheck {
         var denied = false
         do { _ = try ask(["op":"get","id":outsideID]) } catch { denied = true }
         try require(denied && approvals == 3, "未拒绝越界请求或重复申请授权")
+        defaults.set(temp.appendingPathComponent("Other"), forKey: "libraryDirectory")
+        try require((try? ask(["op":"get","id":a])) == nil, "切库后旧授权仍可读取")
+        defaults.set(library.root, forKey: "libraryDirectory")
         _ = try ask(["op":"end"])
         var ended = false
         do { _ = try ask(["op":"get","id":a]) }

@@ -4,7 +4,7 @@
 
 RefShelf is a local reference manager and PDF reader for macOS and Windows. Save passages from several papers in one project. Each excerpt links back to its page, so you can check the wording before citing the paper in Word or LaTeX.
 
-[GitHub releases](https://github.com/Karanthas/RefShelf/releases/latest) · [What's new in v1.1.0](RELEASE_NOTES_v1.1.0.md) · [Installation and recovery](INSTALL.txt) · [中文快速指南](README.zh-CN.md)
+[Latest public GitHub release](https://github.com/Karanthas/RefShelf/releases/latest) · [What's new in v1.2.0](RELEASE_NOTES_v1.2.0.md) · [Installation and recovery](INSTALL.txt) · [中文快速指南](README.zh-CN.md)
 
 **The app uses Simplified Chinese.** This guide includes the labels you'll see on screen.
 
@@ -18,21 +18,21 @@ In this example, 复制摘录 (Copy excerpts) copies three passages with their s
 
 ## Install RefShelf
 
-If you're upgrading, [back up your library](#back-up-and-restore-a-library) and save your Word documents and `.bib` files separately. Quit RefShelf and all running RefShelf Agents. Pick one v1.1.0 package.
+If you're upgrading, [back up your library](#back-up-and-restore-a-library) and save your Word documents and `.bib` files separately. Quit RefShelf and all running RefShelf Agents. Pick one v1.2.0 package. This release is packaged locally and has not been uploaded to GitHub.
 
 | Computer | Installer | ZIP |
 | --- | --- | --- |
-| Apple Silicon, macOS 26 or later | `RefShelf-1.1.0-macOS-arm64.pkg` | `RefShelf-1.1.0-macOS-arm64.zip` |
-| Windows x64 with [WebView2 Evergreen](https://developer.microsoft.com/microsoft-edge/webview2/#download-section) | `RefShelf-1.1.0-Windows-x64.exe` | `RefShelf-1.1.0-Windows-x64.zip` |
+| Apple Silicon, macOS 26 or later | [RefShelf-1.2.0-macOS-arm64.pkg](build/release/RefShelf-v1.2.0-Release/RefShelf-1.2.0-macOS-arm64.pkg) | [RefShelf-1.2.0-macOS-arm64.zip](build/release/RefShelf-v1.2.0-Release/RefShelf-1.2.0-macOS-arm64.zip) |
+| Windows x64 with [WebView2 Evergreen](https://developer.microsoft.com/microsoft-edge/webview2/#download-section) | [RefShelf-1.2.0-Windows-x64.exe](build/release/RefShelf-v1.2.0-Release/RefShelf-1.2.0-Windows-x64.exe) | [RefShelf-1.2.0-Windows-x64.zip](build/release/RefShelf-v1.2.0-Release/RefShelf-1.2.0-Windows-x64.zip) |
 
 On Mac, open the PKG or extract the ZIP and drag `RefShelf.app` to Applications. The app has an ad hoc signature and hasn't been notarized by Apple.
 
 On Windows, run the installer if you want browser capture and links back to PDF pages. For the ZIP, extract the entire folder and open `RefShelf.exe`. This unsigned build was cross-compiled on macOS and hasn't been tested on a Windows PC.
 
 <details>
-<summary>Upgrading from v1.0.0 on Windows</summary>
+<summary>Upgrading from v1.0.0 or v1.1.0 on Windows</summary>
 
-The installer puts the app in `%LOCALAPPDATA%\Programs\RefShelf Native`. Both versions use the library and preferences under `%LOCALAPPDATA%\RefShelf` by default. Save a copy of the `Preferences` folder before upgrading. Open the library in only one version at a time.
+The installer defaults to `%LOCALAPPDATA%\Programs\RefShelf Native` and reuses the previous app folder during an upgrade. To move the app, uninstall it first, then choose a new writable empty folder. Uninstalling leaves your library, backups and preferences in place. Open the library in only one version at a time.
 
 To try the new reader on a temporary copy, quit RefShelf and run this in PowerShell with your backup path. Changes to the temporary copy disappear when you close the app. Automatic bibliography updates are off in this mode.
 
@@ -40,7 +40,9 @@ To try the new reader on a temporary copy, quit RefShelf and run this in PowerSh
 & "$env:LOCALAPPDATA\Programs\RefShelf Native\RefShelf.exe" --library-copy "C:\Backups\RefShelf"
 ```
 
-For [MCP](#connect-an-mcp-client), replace the Node.js command and `cli.mjs` argument with the full path to `refshelf-agent.exe` and the single argument `--mcp`. The installed app and Agent run without Node.js.
+For [MCP](#connect-an-mcp-client), use the full path to `refshelf-agent.exe` and the single argument `--mcp`. Update that path if you change the app folder. Remove any old Node.js command and `cli.mjs` argument.
+
+If you used the Windows v1.1.0 Agent to merge records, check the retained titles and years against the operation history. This upgrade leaves previous merges untouched.
 
 </details>
 
@@ -104,7 +106,7 @@ Open 待核对 (Review) for incomplete details, possible duplicates and conflict
 <details>
 <summary>Reader controls and keyboard shortcuts</summary>
 
-Use the left and right arrows to turn pages, or type a page number and press Enter. Click the zoom percentage to fit the page width. The list icon opens the PDF outline when the publisher supplied one.
+Scroll continuously or use the left and right arrows to move by page. Page Up and Page Down move about 90 percent of the viewport. Type a page number and press Enter, choose a zoom percentage, or click 适宽 (Fit width) or 整页 (Fit page). After following an outline entry or an internal link, click 返回上一处 (Go back). The list icon opens the PDF outline when the publisher supplied one.
 
 | Action | Mac | Windows |
 | --- | --- | --- |
@@ -201,12 +203,14 @@ Use 导出 BibTeX or 导出 BibLaTeX in the top-right **…** menu to export che
 
 ## Back up and restore a library
 
-Click **…** beside the library name at the bottom left. Choose 定位当前文献库 to locate the working folder. Keep it on a local disk. Separate copies have independent edits, and v1.1.0 has no NAS sync.
+At first launch, choose the default folder, create a library elsewhere or open an existing library. In 设置 → 存储管理, choose 迁移当前库… to copy and verify the current library. RefShelf opens the new copy and keeps the original on disk. Each copy keeps its own edits. Reconnect automatic bibliography updates in the new library. To switch back, choose 打开已有库 and select the original folder.
+
+In v1.1.0 and earlier, click **…** beside the library name and choose 定位当前文献库. To move that library, back it up outside the library and restore to a different empty folder. Keep every working library on a local disk. See [Installation and recovery](INSTALL.txt) for changing the Windows app folder and MCP path.
 
 | Platform | Default library | Open an existing library |
 | --- | --- | --- |
-| Mac | `~/Library/Application Support/RefShelf/我的文献库` | 打开文献库 |
-| Windows | `%LOCALAPPDATA%\RefShelf\Library` | 打开本机文献库 |
+| Mac | `~/Library/Application Support/RefShelf/我的文献库` | 打开已有库 |
+| Windows | `%LOCALAPPDATA%\RefShelf\Library` | 打开已有库 |
 
 1. Choose 备份文献库 (Back up library). Save outside the working library, preferably on another disk. Give the folder a new name on Mac or select an empty folder on Windows. 定位最近备份 locates the latest backup on this computer.
 2. Choose 从备份恢复副本 (Restore a copy), also available if the library won't open. Select the backup containing `library.sqlite` and `files`. Choose a new location outside both the library and the backup. Name a new folder on Mac or select another empty folder on Windows.
@@ -319,7 +323,7 @@ Replace `Review` with your project name. Use the same absolute file path in `aut
 {"op":"audit","operationID":"lee-01"}
 ```
 
-The preview shows the proposed key and where each field came from. A duplicate leaves the existing paper and its projects untouched. To reverse this import, send `{"op":"undo","operationID":"lee-01"}` before ending the task. RefShelf moves the new paper to the trash if it hasn't been edited. The original PDF stays in place.
+The preview shows the proposed key and where each field came from. A duplicate leaves the existing paper and its projects untouched. To reverse this import, send `{"op":"undo","operationID":"lee-01"}`. In a later task, first request import permission for the original project, source path and imported record ID. RefShelf moves the new paper to the trash if it hasn't been edited. The original PDF stays in place.
 
 For a merge, check which paper to keep and which one to attach in the approval dialog. RefShelf requires matching DOIs and the current version of each record. Similar titles alone leave the papers separate. A merge fills gaps in the author, year, or journal fields. Open the retained paper's details and click 附件 (Attachment) to read the other PDF with its notes. Search for the old citation key to export it again.
 
@@ -363,10 +367,10 @@ npm run release:windows
 
 The [Windows packaging script](scripts/windows-release.mjs) produces the native installer and ZIP. `npm run check:windows` runs the core Rust tests and the frontend bridge checks. Cross-builds do not launch or verify the Windows executables.
 
-| Target | Output directory for v1.1.0 |
+| Target | Output directory for v1.2.0 |
 | --- | --- |
-| macOS | `build/release/v1.1.0/` |
-| Windows native | `build/release/v1.1.0-windows-native/` |
+| macOS | `build/release/v1.2.0/` |
+| Windows native | `build/release/v1.2.0-windows-native/` |
 
 Each directory contains the installer, app ZIP, connector ZIP, `INSTALL.txt` and `SHA256SUMS.txt`. Both scripts stop if the output directory already exists. Neither publishes to GitHub.
 

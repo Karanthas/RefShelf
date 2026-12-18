@@ -2,7 +2,10 @@ use crate::{
     Store,
     attachment::Attachment,
     index,
-    system::{atomic_write, library_path, preferences, shell},
+    system::{
+        atomic_write, display_path, library_path, local_library, overlap, preferences,
+        save_preferences, selected_path, shell, storage_size,
+    },
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -125,10 +128,12 @@ fn data_version(store: &Store) -> Result<i64> {
 pub struct Desktop {
     base: PathBuf,
     store: Option<Store>,
+    open_error: Option<String>,
     file: Attachment,
     preview: bool,
     ready: bool,
     generation: u64,
+    events: Option<Sender<Value>>,
     version: i64,
     grant_count: Option<usize>,
     picked: crate::import::Picks,
@@ -137,15 +142,20 @@ pub struct Desktop {
 
 impl Desktop {
     pub fn new(base: PathBuf, preview: bool, file: Attachment) -> Self {
-        let store = if !base.join("Preferences/host.json").exists()
-            && !base.join("Library/library.sqlite").exists()
-            && !preview
-        {
-            Store::open(&base.join("Library"), true)
-        } else {
-            library_path(&base).and_then(|path| Store::open(&path, false))
-        }
-        .ok();
+        let opened = (|| {
+            let selected = if preview {
+                Some(base.join("Library"))
+            } else {
+                selected_path(&base, &preferences(&base)?)?
+            };
+            selected
+                .map(|p| Store::open(&local_library(&p)?, false))
+                .transpose()
+        })();
+        let (store, open_error) = match opened {
+            Ok(store) => (store, None),
+            Err(e) => (None, Some(e.to_string())),
+        };
         let version = store
             .as_ref()
             .and_then(|s| data_version(s).ok())
@@ -153,10 +163,12 @@ impl Desktop {
         Self {
             base,
             store,
+            open_error,
             file,
             preview,
             ready: false,
             generation: 0,
+            events: None,
             version,
             grant_count: None,
             picked: Default::default(),
@@ -164,9 +176,48 @@ impl Desktop {
         }
     }
 
-    fn switch(&mut self, op: &str) -> Result<Value> {
+    fn storage_info(&self) -> Value {
+        let mut info = json!({"defaultPath":display_path(&self.base.join("Library"))});
+        let prefs = if self.preview {
+            Value::Null
+        } else {
+            preferences(&self.base).unwrap_or_default()
+        };
+        if let Some(store) = &self.store {
+            if store.root.join("library.sqlite").is_file() && store.root.join("files").is_dir() {
+                info["status"] = json!("ready");
+            } else {
+                info["status"] = json!("unavailable");
+                info["error"] = json!("找不到文献库，请检查磁盘和目录");
+            }
+            info["path"] = json!(display_path(&store.root));
+            info["name"] = json!(store.root.file_name().unwrap_or_default().to_string_lossy());
+        } else if let Some(error) = &self.open_error {
+            info["status"] = json!("unavailable");
+            info["path"] = prefs
+                .get("library")
+                .cloned()
+                .unwrap_or_else(|| info["defaultPath"].clone());
+            info["error"] = json!(error);
+        } else {
+            info["status"] = json!("first");
+        }
+        for (key, field) in [("backup", "backupPath"), ("previous", "previousPath")] {
+            if let Some(path) = prefs[key]
+                .as_str()
+                .map(Path::new)
+                .filter(|p| p.is_absolute())
+            {
+                info[field] = json!(display_path(path));
+            }
+        }
+        info
+    }
+
+    fn switch(&mut self, op: &str, args: &Value) -> Result<Value> {
         let restore = op == "restore";
         let create = op == "newLibrary";
+        let migrate = op == "migrateLibrary";
         let source = if restore {
             let Some(path) = choose_folder("选择 RefShelf 备份", false)? else {
                 return Ok(Value::Null);
@@ -175,42 +226,132 @@ impl Desktop {
         } else {
             None
         };
-        let title = match op {
-            "restore" => "选择空目录恢复",
-            "newLibrary" => "新建文献库",
-            _ => "打开文献库",
-        };
-        let Some(path) = choose_folder(title, restore || create)? else {
-            return Ok(Value::Null);
-        };
-        let target = path.canonicalize()?;
-        if restore || create {
-            ensure!(target.read_dir()?.next().is_none(), "请选择空目录");
-            if let Some(store) = &self.store {
-                ensure!(!target.starts_with(&store.root), "请选择文献库以外的目录");
+        let path = if op == "retryLibrary" {
+            library_path(&self.base)?
+        } else if create && args["useDefault"] == true {
+            let default = self.base.join("Library");
+            if !default.try_exists()? {
+                fs::create_dir(&default)?;
             }
+            default
+        } else {
+            let title = match op {
+                "restore" => "选择空目录恢复",
+                "migrateLibrary" => "选择空目录迁移当前库",
+                "newLibrary" => "选择空目录新建文献库，原库和论文保留在原位置",
+                _ => "打开文献库",
+            };
+            let Some(path) = choose_folder(title, restore || create || migrate)? else {
+                return Ok(Value::Null);
+            };
+            path
+        };
+        if migrate {
+            let current = self.store.as_ref().context("请先打开文献库")?;
+            let target = local_library(&path)?;
+            self.check_empty(&target)?;
+            if shell(
+                "shell.ps1",
+                &json!({"action":"confirmMigration",
+                 "source":display_path(&current.root),"target":display_path(&target)}),
+            )? != true
+            {
+                return Ok(Value::Null);
+            }
+            return self.open_selected(&target, op, None);
         }
-        if let Some(source) = source {
-            Store::restore(&source, &target)?;
+        self.open_selected(&path, op, source.as_deref())
+    }
+
+    // Only the native chooser or the host's default location supplies these paths.
+    pub fn open_selected(&mut self, path: &Path, op: &str, source: Option<&Path>) -> Result<Value> {
+        ensure!(!self.preview, "预览仅可操作临时副本");
+        let create = op == "newLibrary";
+        let target = local_library(path)?;
+        let migrate = op == "migrateLibrary";
+        if create || source.is_some() || migrate {
+            self.check_empty(&target)?;
         }
-        let store = Store::open(&target, create)?;
+        let _lock = crate::system::session_lock(&self.base, true)?;
+        self.queue.stop();
+        let result = (|| {
+            let _writer = if migrate {
+                let store = self.store.as_ref().context("请先打开文献库")?;
+                self.progress("检查目标目录");
+                ensure!(
+                    library_path(&self.base)?.canonicalize()? == store.root,
+                    "当前文献库已变化，请重新打开"
+                );
+                let guard = store.reserve_writer()?;
+                drop(tempfile::tempfile_in(&target).context("目标目录不可写，请选择其他目录")?);
+                #[cfg(windows)]
+                crate::system::check_space(&target, storage_size(&store.root)?)?;
+                store.copy_snapshot(&target, |step| self.progress(step))?;
+                self.progress("打开新库");
+                Some(guard)
+            } else {
+                if let Some(source) = source {
+                    Store::restore(source, &target)?;
+                }
+                None
+            };
+            self.activate(Store::open(&target, create)?, op)
+        })();
+        if result.is_err()
+            && self.ready
+            && let Some(store) = &self.store
+        {
+            self.queue.start(&store.root);
+        }
+        result
+    }
+
+    fn progress(&self, stage: &str) {
+        if let Some(tx) = &self.events {
+            let _ = tx.send(self.event("storageprogress", json!(stage)));
+        }
+    }
+
+    fn check_empty(&self, target: &Path) -> Result<()> {
+        ensure!(target.read_dir()?.next().is_none(), "请选择空目录");
+        if let Some(store) = &self.store {
+            ensure!(!overlap(target, &store.root), "请选择文献库以外的目录");
+        }
+        for ancestor in target.ancestors().skip(1) {
+            ensure!(
+                !ancestor.join("library.sqlite").is_file(),
+                "请选择文献库以外的目录"
+            );
+        }
+        Ok(())
+    }
+
+    fn activate(&mut self, store: Store, op: &str) -> Result<Value> {
         let snapshot = store.call("snapshot", &json!({}), "desktop")?;
         let version = data_version(&store)?;
-        let mut prefs = preferences(&self.base).unwrap_or_else(|_| json!({}));
-        prefs["library"] = json!(path);
-        self.queue.stop();
+        let mut prefs = preferences(&self.base)?;
+        if matches!(op, "newLibrary" | "restore" | "migrateLibrary") {
+            crate::bib::detach_reused_path(&self.base, &store.root)?;
+        }
+        if op == "migrateLibrary" {
+            prefs["previous"] = json!(display_path(
+                &self.store.as_ref().context("请先打开文献库")?.root
+            ));
+        } else if prefs["library"] != display_path(&store.root) {
+            prefs.as_object_mut().unwrap().remove("previous");
+        }
+        prefs["library"] = json!(display_path(&store.root));
+        prefs["libraryGeneration"] = json!(Uuid::new_v4().to_string());
         grants(&self.base, true)?;
-        atomic_write(
-            &self.base.join("Preferences/host.json"),
-            &serde_json::to_vec(&prefs)?,
-        )?;
         self.file.clear(None)?;
+        save_preferences(&self.base, &prefs)?;
         self.picked.clear();
         self.ready = false;
         self.grant_count = None;
         self.generation += 1;
         self.version = version;
         self.store = Some(store);
+        self.open_error = None;
         Ok(snapshot)
     }
 
@@ -237,7 +378,9 @@ impl Desktop {
             ensure!(
                 matches!(
                     op,
-                    "snapshot"
+                    "storageInfo"
+                        | "storageSize"
+                        | "snapshot"
                         | "save"
                         | "pdfTicket"
                         | "closePDF"
@@ -258,11 +401,19 @@ impl Desktop {
             );
         }
         match op {
-            "newLibrary" | "openLibrary" | "restore" => return self.switch(op),
+            "storageInfo" => return Ok(self.storage_info()),
+            "newLibrary" | "openLibrary" | "restore" | "retryLibrary" | "migrateLibrary" => {
+                return self.switch(op, args);
+            }
             "revokeAgents" => return Ok(json!(grants(&self.base, true)?)),
-            "hasBackup" | "showBackup" => {
+            "hasBackup" | "showBackup" | "showPrevious" => {
                 let prefs = preferences(&self.base).unwrap_or_default();
-                let path = prefs["backup"]
+                let key = if op == "showPrevious" {
+                    "previous"
+                } else {
+                    "backup"
+                };
+                let path = prefs[key]
                     .as_str()
                     .map(Path::new)
                     .filter(|p| p.is_absolute() && p.join("library.sqlite").is_file());
@@ -271,7 +422,7 @@ impl Desktop {
                 }
                 return shell(
                     "shell.ps1",
-                    &json!({"action":"openFolderPath","path":path.context("备份不可用")?}),
+                    &json!({"action":"openFolderPath","path":display_path(path.context("目录不可用")?)}),
                 );
             }
             _ => {}
@@ -282,6 +433,7 @@ impl Desktop {
             .context("无法打开文献库，请重新选择或恢复备份")?;
         let id = || args["id"].as_str().context("文献 ID 无效");
         let value = match op {
+            "storageSize" => json!(storage_size(&store.root)?),
             "copy" => {
                 let text = args["text"].as_str().context("复制内容无效")?;
                 shell("shell.ps1", &json!({"action":"copy","text":text}))?
@@ -323,15 +475,12 @@ impl Desktop {
                 store.backup(&target)?;
                 let mut prefs = preferences(&self.base)?;
                 prefs["backup"] = json!(target);
-                atomic_write(
-                    &self.base.join("Preferences/host.json"),
-                    &serde_json::to_vec(&prefs)?,
-                )?;
+                save_preferences(&self.base, &prefs)?;
                 json!(true)
             }
             "showLibrary" => shell(
                 "shell.ps1",
-                &json!({"action":"openFolderPath","path":store.root}),
+                &json!({"action":"openFolderPath","path":display_path(&store.root)}),
             )?,
             "original" | "reveal" => {
                 store.pdf(id()?)?;
@@ -402,6 +551,7 @@ impl Desktop {
 
 pub fn run(base: PathBuf, preview: bool, file: Attachment, rx: Receiver<Value>, tx: Sender<Value>) {
     let mut desktop = Desktop::new(base, preview, file);
+    desktop.events = Some(tx.clone());
     let mut translation: Option<crate::translation::Translation> = None;
     let mut last = Instant::now();
     loop {
@@ -424,7 +574,9 @@ pub fn run(base: PathBuf, preview: bool, file: Attachment, rx: Receiver<Value>, 
                     }
                     continue;
                 }
-                let result = if frame["generation"] == desktop.generation {
+                let result = if frame["generation"] == desktop.generation
+                    || frame["message"]["op"] == "storageInfo"
+                {
                     let op = frame["message"]["op"].as_str().unwrap_or("");
                     if matches!(
                         op,
@@ -433,12 +585,28 @@ pub fn run(base: PathBuf, preview: bool, file: Attachment, rx: Receiver<Value>, 
                             | "stopTranslation"
                             | "newLibrary"
                             | "openLibrary"
+                            | "retryLibrary"
+                            | "migrateLibrary"
                             | "restore"
                     ) && let Some(reply) = translation.take().and_then(|mut job| job.poll(true))
                     {
                         let _ = tx.send(reply);
                     }
                     match op {
+                        "storageSize" if desktop.store.is_some() => {
+                            let root = desktop.store.as_ref().unwrap().root.clone();
+                            let tx = tx.clone();
+                            std::thread::spawn(move || {
+                                let mut reply =
+                                    json!({"id":frame["id"], "generation":frame["generation"]});
+                                match storage_size(&root) {
+                                    Ok(bytes) => reply["value"] = json!(bytes),
+                                    Err(e) => reply["error"] = json!(e.to_string()),
+                                }
+                                let _ = tx.send(reply);
+                            });
+                            continue;
+                        }
                         "localTranslation" | "localTranslationStatus" => {
                             match crate::translation::Translation::start(&frame) {
                                 Ok(job) => {

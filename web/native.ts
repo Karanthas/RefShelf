@@ -74,6 +74,15 @@ export interface Library {
   projects: string[]
   pending?: Reference[]
 }
+export interface StorageInfo {
+  status: 'first' | 'ready' | 'unavailable'
+  defaultPath: string
+  path?: string
+  name?: string
+  error?: string
+  backupPath?: string
+  previousPath?: string
+}
 export type Hit = {id: string; hash?: string; page: number; text: string; box?: Box; ocr: boolean}
 export type IndexedPage = {ocr: boolean; blocks: {text: string; box: Box}[]}
 export type Report = {added: number; duplicates: number; errors: {message: string; token?: string}[]}

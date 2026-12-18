@@ -6,6 +6,128 @@ import SQLite3
 
 typealias JSON = [String: Any]
 
+struct LibraryLocation {
+    let defaults: UserDefaults
+    let support: URL
+
+    init(defaults: UserDefaults = .standard,
+         support: URL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]) {
+        self.defaults = defaults
+        self.support = support
+    }
+
+    var defaultRoot: URL { support.appendingPathComponent("RefShelf/我的文献库") }
+    var selected: URL? {
+        if let saved = defaults.url(forKey: "libraryDirectory") { return saved }
+        let legacy = support.appendingPathComponent("Paper Reader/我的文献库")
+        return [defaultRoot, legacy].first { FileManager.default.fileExists(atPath: $0.appendingPathComponent("library.sqlite").path) }
+    }
+
+    func info(error: String? = nil) -> JSON {
+        var result: JSON = ["defaultPath": defaultRoot.path, "status": "first"]
+        result["backupPath"] = defaults.url(forKey: "lastLibraryBackup")?.path
+        result["previousPath"] = defaults.url(forKey: "previousLibraryDirectory")?.path
+        guard let root = selected else { return result }
+        result["path"] = root.path
+        result["name"] = root.lastPathComponent
+        let database = root.appendingPathComponent("library.sqlite")
+        let available = FileManager.default.isReadableFile(atPath: database.path)
+            && FileManager.default.isWritableFile(atPath: database.path)
+            && FileManager.default.isWritableFile(atPath: root.path)
+        result["status"] = available && error == nil ? "ready" : "unavailable"
+        if !available || error != nil { result["error"] = error ?? "找不到文献库或无法读写，请检查磁盘连接和权限。" }
+        return result
+    }
+
+    // Shared for the duration of one desktop/Agent operation, exclusive through selection and publication.
+    func withAccess<T>(exclusive: Bool = false, _ work: () throws -> T) throws -> T {
+        let directory = support.appendingPathComponent("RefShelf")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let fd = open(directory.appendingPathComponent(".library-access").path, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw Problem("无法锁定本机文献库设置，请检查权限。") }
+        defer { close(fd) }
+        guard flock(fd, (exclusive ? LOCK_EX : LOCK_SH) | LOCK_NB) == 0 else {
+            throw Problem("文献库正忙，请结束其他窗口或 Agent 任务后重试。")
+        }
+        guard defaults.synchronize() else { throw Problem("无法核对当前文献库，请检查本机偏好设置。") }
+        return try work()
+    }
+
+    var generation: String { defaults.string(forKey: "libraryGeneration") ?? "" }
+
+    func requireActive(_ library: Library) throws {
+        guard generation == library.generation, let selected,
+              try Library.directory(selected).path == library.root.path else {
+            throw Problem("文献库已切换，请重新打开并授权。")
+        }
+    }
+
+    func activate(_ root: URL, create: Bool = false, switching: Bool = true, previous: URL? = nil) throws -> (Library, JSON) {
+        if create {
+            if root == defaultRoot {
+                try FileManager.default.createDirectory(at: root.deletingLastPathComponent(), withIntermediateDirectories: true)
+            }
+            let target = try Library.newDirectory(root, outside: selected.flatMap { try? Library.directory($0) })
+            try FileManager.default.createDirectory(at: target, withIntermediateDirectories: false)
+        }
+        let next = try Library(root: root, create: create)
+        let snapshot = try next.snapshot()
+        let saved = defaults.url(forKey: "libraryDirectory")
+        let oldGeneration = generation
+        let oldSource = defaults.url(forKey: "previousLibraryDirectory")
+        if switching {
+            defaults.set(UUID().uuidString, forKey: "libraryGeneration")
+            if previous != nil || saved?.path != next.root.path {
+                defaults.set(previous, forKey: "previousLibraryDirectory")
+            }
+        }
+        defaults.set(next.root, forKey: "libraryDirectory")
+        guard defaults.synchronize(), defaults.url(forKey: "libraryDirectory")?.path == next.root.path else {
+            defaults.set(saved, forKey: "libraryDirectory")
+            defaults.set(oldGeneration, forKey: "libraryGeneration")
+            defaults.set(oldSource, forKey: "previousLibraryDirectory")
+            defaults.synchronize()
+            throw Problem("无法保存文献库位置，请检查本机偏好设置。")
+        }
+        next.generation = generation
+        return (next, snapshot)
+    }
+
+    func migrate(_ source: Library, to destination: URL, progress: (String) -> Void) throws -> (Library, JSON) {
+        try requireActive(source)
+        let target = try Library.newDirectory(destination, outside: source.root)
+        progress("检查可用空间")
+        let volume = try target.deletingLastPathComponent().resourceValues(forKeys: [.volumeAvailableCapacityKey])
+        guard let free = volume.volumeAvailableCapacity, try Int64(free) >= Self.size(source.root)
+        else { throw Problem("目标磁盘可用空间不足，请选择其他位置。") }
+        // Also refuse a writer which does not participate in the host's access lock.
+        var lock: OpaquePointer?
+        defer { sqlite3_close(lock) }
+        guard sqlite3_open_v2(source.root.appendingPathComponent("library.sqlite").path, &lock,
+                              SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW, nil) == SQLITE_OK,
+              sqlite3_exec(lock, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK else {
+            throw Problem("文献库有其他写入，请结束相关任务后重试。")
+        }
+        try source.backup(to: target, progress: progress)
+        progress("打开新库")
+        return try activate(target, previous: source.root)
+    }
+
+    static func size(_ root: URL) throws -> Int64 {
+        let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey]
+        var failure: Error?
+        guard let entries = FileManager.default.enumerator(at: root, includingPropertiesForKeys: keys,
+            errorHandler: { _, error in failure = error; return false }) else { throw Problem("无法读取文献库大小") }
+        var total: Int64 = 0
+        for case let url as URL in entries {
+            let values = try url.resourceValues(forKeys: Set(keys))
+            if values.isRegularFile == true { total += Int64(values.fileSize ?? 0) }
+        }
+        if let failure { throw failure }
+        return total
+    }
+}
+
 struct Problem: LocalizedError {
     let message: String
     init(_ message: String) { self.message = message }
@@ -25,6 +147,7 @@ struct ImportPDF {
 // The app serializes access to this connection, including each page of background work.
 final class Library {
     let root: URL
+    var generation = ""
     private let db: OpaquePointer
     private let fm = FileManager.default
     var webPreviews = [String: JSON]()
@@ -33,18 +156,40 @@ final class Library {
     private var failedImports: [String: (url: URL, project: String?)] = [:]
 
     // SQLite NOFOLLOW rejects even system aliases such as /var -> /private/var.
-    private static func directory(_ url: URL) throws -> URL {
+    static func directory(_ url: URL) throws -> URL {
         guard let resolved = realpath(url.path, nil) else { throw Problem("找不到目录 · " + url.lastPathComponent) }
         defer { free(resolved) }
         return URL(fileURLWithFileSystemRepresentation: resolved, isDirectory: true, relativeTo: nil)
     }
 
-    init(root: URL, validatingBackup: Bool = false) throws {
-        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+    static func newDirectory(_ url: URL, outside current: URL? = nil) throws -> URL {
+        let fm = FileManager.default
+        let parent = try directory(url.deletingLastPathComponent())
+        let target = parent.appendingPathComponent(url.lastPathComponent, isDirectory: true)
+        guard !fm.fileExists(atPath: target.path) else { throw Problem("请选择新目录，已有内容不会被覆盖。") }
+        guard try parent.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal == true,
+              fm.isWritableFile(atPath: parent.path) else { throw Problem("请选择可写的本机目录") }
+        var excluded = [current].compactMap { $0 }.filter { fm.fileExists(atPath: $0.path) }
+        if Bundle.main.bundleURL.pathExtension == "app" { excluded.append(Bundle.main.bundleURL) }
+        for folder in excluded {
+            var relationship = FileManager.URLRelationship.other
+            try fm.getRelationship(&relationship, ofDirectoryAt: directory(folder), toItemAt: parent)
+            guard relationship == .other else { throw Problem("请选择文献库和程序以外的新目录") }
+        }
+        return target
+    }
+
+    init(root: URL, create: Bool = true, validatingBackup: Bool = false) throws {
+        if create && !validatingBackup { try fm.createDirectory(at: root, withIntermediateDirectories: true) }
         self.root = try Self.directory(root)
+        if !create {
+            guard try self.root.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal == true else {
+                throw Problem("请选择本机文献库")
+            }
+        }
         let path = self.root.appendingPathComponent("library.sqlite").path
         var handle: OpaquePointer?
-        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOFOLLOW
+        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW | (create && !validatingBackup ? SQLITE_OPEN_CREATE : 0)
         guard sqlite3_open_v2(path, &handle, flags, nil) == SQLITE_OK, let handle else {
             sqlite3_close(handle)
             throw Problem("无法打开文献库，请检查文件和读写权限。")
@@ -54,6 +199,12 @@ final class Library {
         try run("PRAGMA trusted_schema = OFF")
         try run("PRAGMA foreign_keys = ON")
         let version = try run("PRAGMA user_version").first?["user_version"] as? Int
+        if !create {
+            guard version == 1, sqlite3_db_readonly(db, "main") == 0,
+                  try run("SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('papers','projects')").count == 2
+            else { throw Problem("此目录不是可读写的 RefShelf 文献库") }
+            try checkFilesDirectory()
+        }
         if validatingBackup {
             guard version == 1,
                   try run("SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('papers','projects')").count == 2,
@@ -97,7 +248,7 @@ final class Library {
                 try run("COMMIT")
             } catch { _ = try? run("ROLLBACK"); throw error }
         }
-        try fm.createDirectory(at: files, withIntermediateDirectories: true)
+        if create { try fm.createDirectory(at: files, withIntermediateDirectories: true) }
         try checkFilesDirectory()
         try run("""
             CREATE TABLE IF NOT EXISTS drafts(
@@ -637,7 +788,7 @@ final class Library {
         return entries.joined(separator: "\n")
     }
 
-    func backup(to url: URL) throws {
+    func backup(to url: URL, progress: (String) -> Void = { _ in }) throws {
         let parent = try Self.directory(url.deletingLastPathComponent())
         var relationship = FileManager.URLRelationship.other
         try fm.getRelationship(&relationship, ofDirectoryAt: root, toItemAt: parent)
@@ -647,15 +798,24 @@ final class Library {
         let staging = parent.appendingPathComponent("." + UUID().uuidString, isDirectory: true)
         try fm.createDirectory(at: staging, withIntermediateDirectories: false)
         do {
+            progress("复制文献库")
             try run("VACUUM INTO ?", [staging.appendingPathComponent("library.sqlite").path])
+            progress("校验数据库")
             let backup = try Library(root: staging, validatingBackup: true)
-            for row in try backup.run("SELECT id FROM papers WHERE pages != 0 OR hash != ('ref:' || id)") {
+            let count = "SELECT count(*) AS n FROM papers"
+            guard try run(count).first?["n"] as? Int == backup.run(count).first?["n"] as? Int
+            else { throw Problem("副本条目数量不一致") }
+            let rows = try backup.run("SELECT id FROM papers WHERE pages != 0 OR hash != ('ref:' || id)")
+            for (index, row) in rows.enumerated() {
+                if index % 20 == 0 { progress("复制并校验附件 \(index + 1)/\(rows.count)") }
                 guard let id = row["id"] as? String else { throw Problem("条目标识损坏") }
                 let source = try file(id)
                 try fm.copyItem(at: source, to: backup.files.appendingPathComponent(source.lastPathComponent))
                 _ = try backup.file(id)
             }
-            try fm.moveItem(at: staging, to: url)
+            guard renamex_np(staging.path, url.path, UInt32(RENAME_EXCL)) == 0 else {
+                throw Problem("无法保存副本，请检查目标是否已存在或空间不足。")
+            }
         } catch {
             try? fm.removeItem(at: staging)
             throw error

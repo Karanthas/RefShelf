@@ -29,7 +29,7 @@
       if (data.generation !== generation) return
       if (data.event === 'webLink') { void receiveWebLink(data.detail, data.generation); return }
       if (data.event === 'paperhit' || data.event === 'paperimport') {links.push(data);deliver()}
-      else if (ready) window.dispatchEvent(new CustomEvent(data.event,{detail:data.detail}))
+      else if (ready || data.event === 'storageprogress') window.dispatchEvent(new CustomEvent(data.event,{detail:data.detail}))
       return
     }
     const entry = pending.get(data.id)
@@ -37,7 +37,7 @@
     clearTimeout(entry.timer)
     pending.delete(data.id)
     if (data.generation !== generation) {
-      if (!entry.switching || data.generation < generation) return entry.reject(new Error('文献库已切换'))
+      if ((!entry.switching && entry.op !== 'storageInfo') || data.generation < generation) return entry.reject(new Error('文献库已切换'))
       reset()
       generation = data.generation
     }
@@ -157,17 +157,27 @@
     try {
       const [, {parseWebLink}] = await referenceModules
       const rows = await stage([parseWebLink(raw)], '', undefined, expected)
+      current(expected)
       links.push({event:'paperimport', detail:rows})
       deliver()
     } catch {}
   }
 
   async function invoke(message) {
-    const id = ++serial, op = message.op
+    const id = ++serial, op = message.op, before = generation
+    const switching = ['openLibrary','newLibrary','restore','retryLibrary','migrateLibrary'].includes(op)
+    if (switching) translation?.abort()
     return new Promise((resolve,reject) => {
-      const switching = ['openLibrary','newLibrary','restore'].includes(op)
       const timer = setTimeout(() => {
         pending.delete(id)
+        if (switching) {
+          // The worker handles this read after the switch, even if its original reply was lost.
+          window.dispatchEvent(new CustomEvent('storageprogress',{detail:'正在核对当前库'}))
+          return invoke({op:'storageInfo'}).then(info => {
+            if (generation <= before || info.status !== 'ready') throw new Error('未能确认切换，请核对当前库')
+            return invoke({op:'snapshot'})
+          }).then(resolve,reject)
+        }
         reject(new Error('桌面操作超时，请核对结果后重试'))
       }, switching || /^(word|bib|pick|read|lookup|stage|backup|export|save|import|attach)/.test(op) ? 600000 : 90000)
       pending.set(id,{resolve,reject,timer,switching,op})

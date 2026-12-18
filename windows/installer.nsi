@@ -1,9 +1,10 @@
 Unicode true
 !include "MUI2.nsh"
 !include "x64.nsh"
+!include "FileFunc.nsh"
 Name "RefShelf"
 OutFile "${OUTPUT}"
-InstallDir "$LOCALAPPDATA\Programs\RefShelf Native"
+Var PreviousDir
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 SetCompressorDictSize 32
@@ -24,6 +25,9 @@ VIAddVersionKey "LegalCopyright" "RefShelf"
 !define MUI_WELCOMEPAGE_TEXT "将为当前用户安装 RefShelf。$\r$\n$\r$\n请先备份文献库并退出旧版及 Agent。"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\RefShelf.exe"
 !insertmacro MUI_PAGE_WELCOME
+!define MUI_DIRECTORYPAGE_TEXT_TOP "这里只安装程序。论文和笔记的位置可在设置中单独选择。"
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE CheckDirectory
+!insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -31,6 +35,24 @@ VIAddVersionKey "LegalCopyright" "RefShelf"
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
 Function .onInit
+  ReadRegStr $PreviousDir HKCU "${UNKEY}" "InstallLocation"
+  ${If} $PreviousDir == ""
+    ReadRegStr $0 HKCU "${UNKEY}" "UninstallString"
+    StrCpy $1 $0 1
+    ${If} $1 == '"'
+      StrCpy $0 $0 -1 1
+    ${EndIf}
+    ${If} $0 != ""
+      ${GetParent} "$0" $PreviousDir
+    ${EndIf}
+  ${EndIf}
+  ; NSIS already populated $INSTDIR if the caller supplied /D=.
+  ${If} $INSTDIR == ""
+    StrCpy $INSTDIR "$PreviousDir"
+    ${If} $INSTDIR == ""
+      StrCpy $INSTDIR "$LOCALAPPDATA\Programs\RefShelf Native"
+    ${EndIf}
+  ${EndIf}
   ${IfNot} ${RunningX64}
     MessageBox MB_ICONSTOP "此版本需要 64 位 Windows。"
     Abort
@@ -50,7 +72,27 @@ Function .onInit
   ${EndIf}
 FunctionEnd
 
+Function CheckDirectory
+  GetFullPathName $INSTDIR "$INSTDIR"
+  ${If} $PreviousDir != ""
+  ${AndIf} $INSTDIR != $PreviousDir
+    MessageBox MB_ICONSTOP "请先卸载原程序，再选择新目录安装。换盘后请更新 MCP 的 refshelf-agent.exe 路径，保留 --mcp。" /SD IDOK
+    Abort
+  ${EndIf}
+  InitPluginsDir
+  File "/oname=$PLUGINSDIR\check-install.ps1" "check-install.ps1"
+  nsExec::Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "$PLUGINSDIR\check-install.ps1" "$INSTDIR\." "$PreviousDir"'
+  Pop $0
+  ${If} $0 != 0
+    MessageBox MB_ICONSTOP "请选择可写的空文件夹或原安装目录。请避开磁盘根目录、文献库及其上下级目录。" /SD IDOK
+    Abort
+  ${EndIf}
+FunctionEnd
+
 Section
+  ${If} ${Silent}
+    Call CheckDirectory
+  ${EndIf}
   SetShellVarContext current
   SetOutPath "$INSTDIR"
   File /r "${APP}/*"
@@ -59,6 +101,7 @@ Section
   CreateShortCut "$DESKTOP\RefShelf Native.lnk" "$INSTDIR\RefShelf.exe" "" "$INSTDIR\RefShelf.ico"
   WriteRegStr HKCU "${UNKEY}" "DisplayName" "RefShelf Native"
   WriteRegStr HKCU "${UNKEY}" "DisplayVersion" "${VERSION}"
+  WriteRegStr HKCU "${UNKEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${UNKEY}" "DisplayIcon" "$INSTDIR\RefShelf.exe"
   WriteRegStr HKCU "${UNKEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegDWORD HKCU "${UNKEY}" "NoModify" 1

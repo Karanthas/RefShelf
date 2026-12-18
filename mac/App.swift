@@ -4,7 +4,8 @@ import PDFKit
 import UniformTypeIdentifiers
 
 private let home = URL(string: "paper://app/index.html")!
-private let location = "libraryDirectory"
+private let storage = LibraryLocation()
+private let switches: Set<String> = ["openLibrary", "newLibrary", "retryLibrary", "restore", "migrateLibrary"]
 private let lastBackup = "lastLibraryBackup"
 private let fm = FileManager.default
 
@@ -43,6 +44,8 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
     private var pendingReference: JSON?
     private var nextQuery = [String: Date]()
     private var ready = false
+    private var switching = false
+    private var generation = 0
     private let translator = Translator()
     nonisolated(unsafe) private let projectBib = ProjectBib()
     private let queue = DispatchQueue(label: "paper.library", qos: .userInitiated)
@@ -53,10 +56,11 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
     nonisolated(unsafe) private var translations = 0
     nonisolated(unsafe) private var preferred: (String, Int)?
     nonisolated(unsafe) private var indexError: String?
+    nonisolated(unsafe) private var openError: String?
 
     static func main() {
         if let mode = CommandLine.arguments.dropFirst().first, ["--cli", "--mcp"].contains(mode) {
-            runAgent(mcp: mode == "--mcp", root: UserDefaults.standard.url(forKey: location))
+            runAgent(mcp: mode == "--mcp", storage: storage)
             return
         }
         let app = NSApplication.shared
@@ -70,6 +74,8 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
         NSApp.appearance = NSAppearance(named: .aqua)
         let menu = NSMenu()
         let main = NSMenu()
+        main.addItem(withTitle: "设置…", action: #selector(settings), keyEquivalent: ",").target = self
+        main.addItem(.separator())
         main.addItem(withTitle: "退出 RefShelf", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.addItem(withTitle: "", action: nil, keyEquivalent: "").submenu = main
         let edit = NSMenu(title: "编辑")
@@ -105,6 +111,11 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
+    @objc private func settings() {
+        window.makeKeyAndOrderFront(nil)
+        view.evaluateJavaScript("window.dispatchEvent(new Event('papersettings'))")
+    }
+
     func application(_ application: NSApplication, open urls: [URL]) {
         if let url = urls.first, url.scheme?.lowercased() == "refshelf", url.host == "import" {
             guard let reference = browserReference(url) else { return }
@@ -129,12 +140,13 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
     }
 
     private func deliverReference() {
-        guard ready, let reference = pendingReference else { return }
+        guard ready, !switching, let reference = pendingReference else { return }
+        let token = generation
         pendingReference = nil
         queue.async {
-            guard let library = self.library,
-                  let rows = try? library.stageReferences([reference],project:nil) else { return }
+            guard let rows = try? self.withLibrary({ try $0.stageReferences([reference],project:nil) }) else { return }
             DispatchQueue.main.async {
+                guard token == self.generation, !self.switching else { return }
                 self.window.makeKeyAndOrderFront(nil)
                 self.view.callAsyncJavaScript("window.dispatchEvent(new CustomEvent('paperimport', {detail: rows}))",
                                              arguments:["rows":rows], in:nil, in:.page, completionHandler:nil)
@@ -143,7 +155,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
     }
 
     private func deliverHit() {
-        guard ready, let hit = pendingHit else { return }
+        guard ready, !switching, let hit = pendingHit else { return }
         pendingHit = nil
         window.makeKeyAndOrderFront(nil)
         view.callAsyncJavaScript("window.dispatchEvent(new CustomEvent('paperhit', {detail: hit}))",
@@ -229,10 +241,26 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
             panel.nameFieldStringValue = bibliography ? "References.bib" : "Paper." + ext
             panel.title = op == "bibBind" ? "创建自动更新的项目书目" : "导出"
             panel.allowedContentTypes = [UTType(filenameExtension: ext) ?? .data]
-        case "newLibrary": panel.nameFieldStringValue = "我的文献库"
+        case "newLibrary":
+            panel.nameFieldStringValue = "我的文献库"
+            panel.message = "创建一个空白文献库，原库和论文保留在原位置"
+            panel.prompt = "新建"
+        case "migrateLibrary":
+            panel.nameFieldStringValue = storage.selected?.lastPathComponent ?? "我的文献库"
+            panel.title = "迁移当前库"
+            panel.prompt = "选择位置"
         default: panel.nameFieldStringValue = "文献库备份 " + Date().formatted(.iso8601.year().month().day())
         }
         guard panel.runModal() == .OK, let url = panel.url else { return [] }
+        if op == "migrateLibrary" {
+            guard let source = storage.selected else { return [] }
+            let alert = NSAlert()
+            alert.messageText = "迁移当前文献库？"
+            alert.informativeText = "来源　\(source.path)\n目标　\(url.path)\n\n复制完成并校验后，今后的修改只写入新位置。原库会保留，仍占用原磁盘空间。\n请在新库重新绑定项目书目自动更新。"
+            alert.addButton(withTitle: "迁移")
+            alert.addButton(withTitle: "取消")
+            guard alert.runModal() == .alertFirstButtonReturn else { return [] }
+        }
         return [url]
     }
 
@@ -245,8 +273,16 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
         }
         let text = args["text"] as? String ?? ""
         let id = args["id"] as? String ?? ""
+        guard !switching || op == "storageInfo" || op == "cancelTranslation" else { return reply(nil, "正在切换文献库") }
         var urls = [URL]()
         switch op {
+        case "storageSize":
+            guard let root = storage.selected else { return reply(nil, "请打开文献库") }
+            DispatchQueue.global(qos: .utility).async {
+                let bytes = try? LibraryLocation.size(root)
+                DispatchQueue.main.async { reply(bytes, bytes == nil ? "无法读取文献库大小" : nil) }
+            }
+            return
         case "hasBackup":
             let database = UserDefaults.standard.url(forKey: lastBackup)?.appendingPathComponent("library.sqlite")
             return reply(database.map { fm.fileExists(atPath: $0.path) } ?? false, nil)
@@ -289,18 +325,52 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
             urls = view.dropped
             view.dropped = []
             if urls.isEmpty { return reply(NSNull(), nil) }
-        case "import", "export", "bibBind", "markdown", "json", "backup", "restore", "newLibrary", "openLibrary":
+        case "newLibrary" where args["useDefault"] as? Bool == true:
+            urls = [storage.defaultRoot]
+        case "import", "export", "bibBind", "markdown", "json", "backup", "restore", "newLibrary", "openLibrary", "migrateLibrary":
             urls = pick(op)
             if urls.isEmpty { return reply(NSNull(), nil) }
         default: break
         }
         let selected = urls
+        let changesLibrary = switches.contains(op)
+        if changesLibrary {
+            switching = true
+            translator.cancel()
+        }
         queue.async {
             do {
-                let result = try self.execute(op, args, id, text, selected)
+                let result: Any
+                if op == "storageInfo" {
+                    var error = self.openError
+                    if let library = self.library {
+                        do { try storage.requireActive(library) }
+                        catch let failure { error = failure.localizedDescription }
+                    }
+                    result = storage.info(error: error)
+                } else {
+                    result = try storage.withAccess(exclusive: changesLibrary) {
+                        if !changesLibrary, let library = self.library { try storage.requireActive(library) }
+                        return try self.execute(op, args, id, text, selected)
+                    }
+                }
                 DispatchQueue.main.async {
+                    if changesLibrary {
+                        self.switching = false
+                        self.generation += 1
+                        if self.ready {
+                            self.pendingHit = nil
+                            self.pendingReference = nil
+                        }
+                        self.ready = false
+                        self.view.dropped = []
+                        self.nextQuery.removeAll()
+                    }
                     if let url = result as? URL {
-                        if ["reveal", "showLibrary", "showBackup"].contains(op) {
+                        if ["showLibrary", "showPrevious"].contains(op) {
+                            guard NSWorkspace.shared.open(url) else { return reply(nil, "无法打开目录") }
+                        }
+                        else if ["reveal", "showBackup"].contains(op) {
                             NSWorkspace.shared.activateFileViewerSelecting([url])
                         }
                         else if !NSWorkspace.shared.open(url) { return reply(nil, op == "openSource" ? "无法打开来源网址" : "无法打开 PDF") }
@@ -309,18 +379,23 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
                     reply(result, nil)
                 }
             } catch {
-                DispatchQueue.main.async { reply(nil, error.localizedDescription) }
+                DispatchQueue.main.async {
+                    if changesLibrary { self.switching = false }
+                    reply(nil, error.localizedDescription)
+                }
             }
         }
     }
 
     // Network work never blocks the SQLite queue. Recheck both library identity and row revision on return.
     private func networkImport(_ op: String, _ args: JSON, _ reply: @escaping (Any?,String?) -> Void) {
+        let requestGeneration = generation
         let id = args["id"] as? String ?? ""
         let version = args["version"] as? Int ?? -1
         let token = args["token"] as? String ?? ""
         Task {
             do {
+                guard requestGeneration == generation, !switching else { throw Problem("文献库已切换") }
                 let (db, row): (Library,JSON) = try await inLibrary { lib in
                     (lib, try op == "lookupReference" ? lib.queuedReference(token) : lib.load(id))
                 }
@@ -361,62 +436,73 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
     private func inLibrary<T>(_ work: @escaping (Library) throws -> T) async throws -> T {
         try await withCheckedThrowingContinuation { continuation in
             queue.async {
-                continuation.resume(with: Result {
-                    guard let db = self.library else { throw Problem("请打开文献库") }
-                    return try work(db)
-                })
+                continuation.resume(with: Result { try self.withLibrary(work) })
             }
         }
     }
 
+    nonisolated private func withLibrary<T>(_ work: (Library) throws -> T) throws -> T {
+        try storage.withAccess {
+            guard let db = library else { throw Problem("请打开文献库") }
+            try storage.requireActive(db)
+            return try work(db)
+        }
+    }
+
+    nonisolated private func progress(_ stage: String) {
+        DispatchQueue.main.async {
+            self.view.callAsyncJavaScript("window.dispatchEvent(new CustomEvent('storageprogress', {detail: stage}))",
+                                          arguments: ["stage": stage], in: nil, in: .page, completionHandler: nil)
+        }
+    }
+
     nonisolated private func execute(_ op: String, _ args: JSON, _ id: String, _ text: String, _ urls: [URL]) throws -> Any {
+        if op == "showPrevious" {
+            guard let root = UserDefaults.standard.url(forKey: "previousLibraryDirectory"),
+                  fm.fileExists(atPath: root.appendingPathComponent("library.sqlite").path)
+            else { throw Problem("找不到原文献库，请检查磁盘连接") }
+            return root
+        }
         if op == "showBackup" {
             guard let backup = UserDefaults.standard.url(forKey: lastBackup),
                   fm.fileExists(atPath: backup.appendingPathComponent("library.sqlite").path)
             else { throw Problem("找不到最近的备份，请检查保存位置") }
             return backup
         }
-        let switching = ["openLibrary", "newLibrary", "restore"].contains(op)
-        if switching || library == nil {
+        if switches.contains(op) || (op == "snapshot" && library == nil) {
             let root: URL
             if op == "restore" {
                 guard urls.count == 2 else { throw Problem("请选择备份和恢复位置") }
-                root = urls[1]
-                if let current = library?.root {
-                    var relation = FileManager.URLRelationship.other
-                    try fm.getRelationship(&relation, ofDirectoryAt: current,
-                                           toItemAt: root.deletingLastPathComponent().resolvingSymlinksInPath())
-                    guard relation == .other else { throw Problem("请恢复到当前文献库以外的新目录") }
-                }
+                root = try Library.newDirectory(urls[1], outside: library?.root)
                 try Library.restore(from: urls[0], to: root)
-            } else if let url = urls.first, switching {
+            } else if let url = urls.first {
                 root = url
-                if op == "newLibrary" && fm.fileExists(atPath: url.path) { throw Problem("请选择新目录") }
-            } else if let saved = UserDefaults.standard.url(forKey: location) {
+            } else if let saved = storage.selected {
                 root = saved
             } else {
-                let support = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                         appropriateFor: nil, create: true)
-                let current = support.appendingPathComponent("RefShelf/我的文献库")
-                let legacy = support.appendingPathComponent("Paper Reader/我的文献库")
-                // Reuse the original library in place if the saved preference is missing.
-                let useLegacy = !fm.fileExists(atPath: current.appendingPathComponent("library.sqlite").path)
-                    && fm.fileExists(atPath: legacy.appendingPathComponent("library.sqlite").path)
-                root = useLegacy ? legacy : current
+                throw Problem("请先选择文献库")
             }
-            if op == "openLibrary" || op == "restore" || (!switching && UserDefaults.standard.url(forKey: location) != nil) {
-                guard fm.fileExists(atPath: root.appendingPathComponent("library.sqlite").path) else {
-                    throw Problem("找不到文献库，请重新打开")
+            do {
+                let (next, snapshot): (Library, JSON)
+                if op == "migrateLibrary" {
+                    guard let current = library else { throw Problem("请打开文献库") }
+                    (next, snapshot) = try storage.migrate(current, to: root, progress: progress)
+                } else {
+                    (next, snapshot) = try storage.activate(root, create: op == "newLibrary", switching: op != "snapshot")
                 }
+                if ["newLibrary", "migrateLibrary", "restore"].contains(op) {
+                    projectBib.forgetBindings(for: next)
+                }
+                library = next
+                openError = nil
+                preferred = nil
+                indexError = nil
+                scheduleIndex()
+                return snapshot
+            } catch {
+                if op == "snapshot" || op == "retryLibrary" { openError = error.localizedDescription }
+                throw error
             }
-            let next = try Library(root: root)
-            let snapshot = try next.snapshot()
-            library = next
-            preferred = nil
-            indexError = nil
-            UserDefaults.standard.set(root, forKey: location)
-            scheduleIndex()
-            if switching || op == "snapshot" { return snapshot }
         }
         guard let lib = library else { throw Problem("打开文献库失败") }
         let page = args["page"] as? Int ?? 0
@@ -555,13 +641,13 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
         indexing = true
         queue.asyncAfter(deadline: .now() + 0.12) {
             self.indexing = false
-            guard !self.paused, self.translations == 0, let lib = self.library else { return }
+            guard !self.paused, self.translations == 0, self.library != nil else { return }
             let target = self.preferred
             self.preferred = nil
             do {
                 self.indexError = nil
                 if try autoreleasepool(invoking: {
-                    try indexNext(lib, preferredID: target?.0, preferredPage: target?.1)
+                    try self.withLibrary { try indexNext($0, preferredID: target?.0, preferredPage: target?.1) }
                 }) { self.scheduleIndex() }
             } catch { self.indexError = error.localizedDescription }
         }

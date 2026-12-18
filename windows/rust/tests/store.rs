@@ -10,6 +10,114 @@ fn pdf() -> Vec<u8> {
 }
 
 #[test]
+fn migration_retains_original_and_reopens_verified_copy() -> anyhow::Result<()> {
+    use refshelf::{attachment::Attachment, desktop::Desktop, library_path, system};
+    use std::{
+        io::{BufRead, BufReader, Write},
+        process::{Command, Stdio},
+    };
+    let tmp = tempdir()?;
+    let base = &tmp.path().join("RefShelf");
+    fs::create_dir(base)?;
+    let original = base.join("Research");
+    let target = base.join("New location");
+    let backup = base.join("Backup");
+    fs::create_dir(&original)?;
+    fs::create_dir(&target)?;
+    let file = Attachment::default();
+    let mut app = Desktop::new(base.to_owned(), false, file.clone());
+    app.open_selected(&original, "newLibrary", None)?;
+    let row = app.call(&json!({"op":"importPDF","name":"Evidence.pdf","pages":1,
+        "bytes":BASE64.encode(pdf()),"metadata":{"title":"Evidence"}}))?;
+    let id = row["id"].as_str().unwrap();
+    let hash = &row["paper"]["hash"];
+    let mark = json!({"id":"mark","hash":hash,"page":1,"text":"Evidence","note":"核对",
+        "translation":"","boxes":[[0.1,0.1,0.4,0.05]]});
+    let mut paper = row["paper"].clone();
+    paper["marks"] = json!([mark]);
+    app.call(&json!({"op":"save","paper":paper}))?;
+    drop(app);
+    Store::read_only(&original)?.backup(&backup)?;
+    let mut prefs = system::preferences(base)?;
+    prefs["backup"] = json!(backup);
+    system::save_preferences(base, &prefs)?;
+    let external = base.join("Draft.bib");
+    fs::write(&external, "existing bibliography")?;
+    // This empty target previously hosted a different library.
+    fs::write(
+        base.join("Preferences/project-bib.json"),
+        json!({"version":1,"bindings":[{
+            "library":target.canonicalize()?,"target":external,"project":"Old",
+            "format":"bibtex","expected":"","status":"ok"
+        }]})
+        .to_string(),
+    )?;
+    let mut command = Command::new(env!("CARGO_BIN_EXE_refshelf-agent"));
+    command
+        .env("LOCALAPPDATA", tmp.path())
+        .arg("--cli")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+    let mut agent = command.spawn()?;
+    let mut responses = BufReader::new(agent.stdout.take().unwrap()).lines();
+    let request_line = json!({"op":"end"});
+    writeln!(agent.stdin.as_mut().unwrap(), "{request_line}")?;
+    assert_eq!(
+        responses.next().unwrap()?,
+        json!({"ended":true}).to_string()
+    );
+    let mut app = Desktop::new(base.to_owned(), false, file.clone());
+    let ticket = app.call(&json!({"op":"pdfTicket","id":id,"hash":hash}))?;
+    let request = format!("{}/0/4", ticket["token"].as_str().unwrap());
+    let grant = base.join("Agent/task.grant");
+    fs::create_dir(base.join("Agent"))?;
+    fs::write(&grant, "active")?;
+    let conflict = target.join("keep");
+    fs::write(&conflict, "keep")?;
+    assert!(app.open_selected(&target, "migrateLibrary", None).is_err());
+    assert_eq!(fs::read_to_string(&conflict)?, "keep");
+    assert_eq!(
+        library_path(base)?.canonicalize()?,
+        original.canonicalize()?
+    );
+    fs::remove_file(conflict)?;
+    let snapshot = app.open_selected(&target, "migrateLibrary", None);
+    assert!(snapshot.is_ok(), "migration failed: {snapshot:?}");
+    assert_eq!(snapshot?["papers"][0]["marks"][0]["note"], "核对");
+    assert!(file.read(&request).is_none() && !grant.exists());
+    drop(app);
+    writeln!(agent.stdin.take().unwrap(), "{request_line}")?;
+    let response = responses.next().unwrap()?;
+    agent.wait()?;
+    assert!(
+        response.contains("文献库已切换"),
+        "old CLI session still active: {response}"
+    );
+    let mut fresh = command.spawn()?;
+    writeln!(fresh.stdin.take().unwrap(), "{request_line}")?;
+    let output = fresh.wait_with_output()?;
+    assert_eq!(
+        String::from_utf8(output.stdout)?.trim(),
+        json!({"ended":true}).to_string()
+    );
+    let mut reopened = Desktop::new(base.to_owned(), false, file);
+    let info = reopened.call(&json!({"op":"storageInfo"}))?;
+    assert_eq!(info["path"], system::display_path(&target.canonicalize()?));
+    assert_eq!(
+        info["previousPath"],
+        system::display_path(&original.canonicalize()?)
+    );
+    assert_eq!(info["backupPath"], system::display_path(&backup));
+    assert_eq!(reopened.call(&json!({"op":"bibSync"}))?, json!([]));
+    assert_eq!(fs::read_to_string(external)?, "existing bibliography");
+    let active = Store::read_only(&library_path(base)?)?;
+    assert_eq!(active.pdf(id)?, pdf());
+    assert_eq!(active.paper(id)?["marks"][0], mark);
+    assert_eq!(Store::read_only(&original)?.pdf(id)?, pdf());
+    Ok(())
+}
+
+#[test]
 fn old_library_roundtrip_conflict_and_backup() -> anyhow::Result<()> {
     let root = tempdir()?;
     let library = root.path().join("Old Library");

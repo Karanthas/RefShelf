@@ -1,4 +1,5 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import {
   Button, Checkbox, ContextMenu, Dialog, Input, Menu, Modal, Progress, SearchField, SegmentedControl, Select,
@@ -6,7 +7,8 @@ import {
   SidebarHeader, SidebarInset, SidebarMenu, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem,
   SidebarProvider, SidebarTrigger, Spinner, type MenuEntry,
 } from 'glisse'
-import { call, copy, isNative, isPreview, isWindows, type Paper, type Hit, type Library, type Reference, type Report } from './native'
+import { call, copy, isNative, isPreview, isWindows, type Paper, type Hit, type Library, type Reference, type Report, type StorageInfo } from './native'
+import Storage, { type StorageAction } from './Storage'
 import { Icon, PaperStack, type IconName } from './Icons'
 import { Excerpt, excerpts, matchesNote, quoteText } from './Notes'
 import Bibliography, { BibliographyButton, projectPapers, type BibFormat, type BibLink } from './Bibliography'
@@ -56,7 +58,9 @@ const windowsImport=()=>import('./WindowsImport')
 
 function App() {
   const [lib, setLib] = useState(empty)
-  const [hasBackup, setHasBackup] = useState(false)
+  const [storage, setStorage] = useState<StorageInfo>()
+  const [settings, setSettings] = useState(false)
+  const saveDraft = useRef<(() => Promise<void>) | undefined>(undefined)
   const [activeGrants, setActiveGrants] = useState(0)
   const [section, setSection] = useState('all')
   const [noteProject, setNoteProject] = useState('')
@@ -81,7 +85,6 @@ function App() {
   const [webImport, setWebImport] = useState(false)
   const [importProject, setImportProject] = useState('')
   const [drag, setDrag] = useState(false)
-  const [startupError, setStartupError] = useState('')
   const [progress, setProgress] = useState({done:0,total:0,failed:0,paused:false,error:''})
   const [wordOpen, setWordOpen] = useState(false)
   const [wordSeed, setWordSeed] = useState<string[]>([])
@@ -133,11 +136,11 @@ function App() {
   useEffect(()=>{if(isWindows)document.documentElement.dataset.platform='windows'},[])
 
   const syncBibliography = useCallback(async () => {
-    if (!isNative || startupError || lib === empty) return
+    if (!isNative || lib === empty || settings) return
     const generation = libraryGeneration.current
     const next = await call<BibLink[]>('bibSync')
     if (generation === libraryGeneration.current) setBibLinks(next)
-  }, [lib, startupError])
+  }, [lib, settings])
   useEffect(() => {
     void syncBibliography().catch(e => notify(describe(e)))
   }, [syncBibliography])
@@ -149,9 +152,9 @@ function App() {
   useEffect(() => setBibOpen(false), [project])
 
   const refresh = useCallback(async()=>{
+    const generation = libraryGeneration.current
     const snapshot = await call<Library>('snapshot')
-    setLib(snapshot)
-    setStartupError('')
+    if (generation === libraryGeneration.current) setLib(snapshot)
     return snapshot
   },[])
   useEffect(()=>{
@@ -179,8 +182,10 @@ function App() {
     if (!isNative) return
     const jump = async(event:Event)=>{
       const hit = (event as CustomEvent<Hit>).detail
+      const generation = libraryGeneration.current
       try {
         const library = await call<Library>('snapshot')
+        if (generation !== libraryGeneration.current) return
         const p = library.papers.find(p=>p.id===hit.id && !p.trashed)
         if (!p || p.hash!==hit.hash || !Number.isInteger(hit.page) || hit.page<1 || hit.page>p.pages) return notify('当前文献库中找不到对应版本或页码')
         if (!hit.box) notify('原文位置待核，已定位到整页')
@@ -189,11 +194,29 @@ function App() {
       } catch(e) { notify(describe(e)) }
     }
     window.addEventListener('paperhit',jump)
-    void call<boolean>('hasBackup').then(setHasBackup).catch(e=>notify(describe(e)))
-    refresh().then(async()=>{
-      await call('ready')
-    }).catch(e=>setStartupError(describe(e)))
-    return ()=>window.removeEventListener('paperhit',jump)
+    const progress = (event:Event) => { if (busyLock.current) setBusy((event as CustomEvent<string>).detail) }
+    window.addEventListener('storageprogress',progress)
+    window.addEventListener('papersettings',showSettings)
+    async function start() {
+      let info: StorageInfo | undefined
+      try {
+        info = await call<StorageInfo>('storageInfo')
+        if (info.status === 'ready') {
+          await refresh()
+          await call('ready')
+        }
+        setStorage(info)
+      } catch(e) {
+        const current = await call<StorageInfo>('storageInfo').catch(()=>info)
+        setStorage({defaultPath:'',...current,status:'unavailable',error:current?.error || describe(e)})
+      }
+    }
+    void start()
+    return ()=>{
+      window.removeEventListener('paperhit',jump)
+      window.removeEventListener('storageprogress',progress)
+      window.removeEventListener('papersettings',showSettings)
+    }
   },[refresh])
   useEffect(()=>{
     if (!notice) return
@@ -201,6 +224,7 @@ function App() {
     return ()=>clearTimeout(t)
   },[notice])
   useEffect(()=>{
+    if (settings) return
     if (!isNative || !lib.papers.length) { setProgress(v=>({...v,total:0,done:0,failed:0,error:''})); return }
     let live = true
     let timer: ReturnType<typeof setTimeout>
@@ -212,7 +236,7 @@ function App() {
     }
     read().catch(e=>notify(describe(e)))
     return ()=>{ live=false;clearTimeout(timer) }
-  },[lib])
+  },[lib,settings])
   useEffect(()=>{
     setHits({items:[],truncated:false})
     if (notes || !term || !isNative) return
@@ -239,17 +263,65 @@ function App() {
     setBusy(label)
     try { await action() } catch(e) { notify(describe(e)) } finally { busyLock.current=false;setBusy('') }
   }
-  function switchLibrary(op:'openLibrary'|'newLibrary'|'restore') {
-    void run(op==='restore'?'正在恢复副本':'打开文献库',async()=>{
-      const next=await call<Library|null>(op)
-      if (!next) return
+  function showSettings() {
+    if (busyLock.current || document.querySelector('dialog[open]')) return
+    notify('')
+    setSettings(true)
+  }
+  function storageAction(op: StorageAction, useDefault = false) {
+    if (isPreview || !storage) return
+    const label = op==='restore'?'正在恢复副本':op==='migrateLibrary'?'正在准备迁移':op==='backup'?'正在备份':'正在打开'
+    void run(label, async()=>{
+      notify('')
+      if (op==='showLibrary' || op==='showBackup' || op==='showPrevious') return call(op)
+      if (op==='backup') {
+        if (await call<boolean>(op)) {
+          setStorage(await call<StorageInfo>('storageInfo'))
+          notify('备份已保存')
+        }
+        return
+      }
+      if (document.querySelector('.reader[data-editing="true"], .details.conflict')) {
+        setSettings(false)
+        return notify('请先完成当前编辑')
+      }
+      await saveDraft.current?.()
+      // Flush the reader's position and release its PDF ticket against the old library.
+      if (reader) flushSync(()=>setReader(undefined))
+      let next: Library | null = null
+      let current: StorageInfo
+      try {
+        next = await call<Library|null>(op,useDefault ? {useDefault:true} : {})
+        if (!next) {
+          if (reader) setReader({id:reader.id})
+          return
+        }
+        current = await call<StorageInfo>('storageInfo')
+      } catch (error) {
+        // A long copy may have committed before the host returned its reply.
+        const actual = await call<StorageInfo>('storageInfo').catch(()=>undefined)
+        if (!next && actual && actual.status === storage.status && actual.path === storage.path) {
+          if (reader) setReader({id:reader.id})
+          throw error
+        }
+        current = actual ?? {status:'unavailable',defaultPath:storage.defaultPath,error:describe(error)}
+        if (current.status === 'ready' && !next) {
+          try { next = await call<Library>('snapshot') }
+          catch (e) { current = {...current,status:'unavailable',error:describe(e)} }
+        }
+      }
       ++libraryGeneration.current
+      pauseLookups.current=true
       clearErrors()
-      setImportOpen(false);setReferences([]);setReferenceSelection([]);setAcceptedKeys([]);setWebImport(false)
-      go('all');setSelected([]);setDetails('');setStartupError('');setLib(next)
-      setBibOpen(false);setBibLinks([])
-      if (isWindows || startupError) await call('ready')
+      setImportOpen(false);setImportText(undefined);setReferences([]);setReferenceSelection([]);setAcceptedKeys([]);setWebImport(false)
+      go('all');setSelected([]);setDetails('');setStorage(current);setSettings(false)
+      setBibOpen(false);setBibLinks([]);setWordOpen(false);setWordSeed([]);setActiveGrants(0)
+      setHits({items:[],truncated:false});setLimit(60)
+      if (!next || current.status !== 'ready') return setLib(empty)
+      setLib(next)
+      await call('ready')
       if (op==='restore') notify(`已打开恢复副本 · ${next.name}`)
+      if (op==='migrateLibrary') notify('已迁移 · 项目书目自动更新需重新绑定')
     })
   }
   function ingest(op='import', token?:string) {
@@ -358,6 +430,7 @@ function App() {
     })
   }
   useEffect(()=>{
+    if (isNative && (storage?.status!=='ready' || settings)) return
     const enter=()=>setDrag(true), leave=()=>setDrag(false), drop=()=>{leave();ingest('drop')}
     const browserEnter=(event:DragEvent)=>{if(!isWindows)return;event.preventDefault();if(!isPreview)setDrag(true)}
     const browserLeave=(event:DragEvent)=>{if(!isWindows)return;if(!event.relatedTarget)setDrag(false)}
@@ -413,12 +486,15 @@ function App() {
     }
   })
   async function save(paper:Paper) {
+    const generation = libraryGeneration.current
     try {
       const updated=await call<Paper>('save',{paper})
+      if (generation !== libraryGeneration.current) return updated
       const preserved={...updated,related:paper.related,mergedInto:paper.mergedInto,aliases:paper.aliases,drafts:paper.drafts}
       setLib(l=>({...l,papers:l.papers.map(p=>p.id===paper.id ? preserved:p)}))
       return preserved
     } catch (e) {
+      if (generation !== libraryGeneration.current) throw e
       await refresh()
       notify(describe(e));throw e
     }
@@ -501,16 +577,11 @@ function App() {
     } finally { await refresh() }
     setProjectName(undefined); go('project:'+name)
   })
+  if (isNative && !storage) return <main className="library-start"><Spinner/></main>
+  const panel = storage && <Storage info={storage} busy={busy} notice={notice} notify={notify} close={()=>setSettings(false)} act={storageAction}/>
+  if (isNative && storage?.status !== 'ready') return panel
   const libraryMenu:MenuEntry[] = [
-    {label:isWindows?'新建本机文献库':'新建文献库',icon:<Icon name="plus"/>,onSelect:()=>switchLibrary('newLibrary')},
-    {label:isWindows?'打开本机文献库':'打开文献库',icon:<Icon name="folder"/>,onSelect:()=>switchLibrary('openLibrary')},
-    {label:'定位当前文献库',icon:<Icon name="open"/>,disabled:!!startupError,onSelect:()=>run('',()=>call('showLibrary'))},
-    'separator',
-    {label:'备份文献库',icon:<Icon name="database"/>,disabled:!!startupError,onSelect:()=>run('正在备份',async()=>{
-      if(await call<boolean>('backup')) {setHasBackup(true);notify('备份已保存')}
-    })},
-    ...(hasBackup?[{label:'定位最近备份',icon:<Icon name="open"/>,onSelect:()=>run('',()=>call('showBackup'))}] as MenuEntry[]:[]),
-    {label:'从备份恢复副本',icon:<Icon name="restore"/>,onSelect:()=>switchLibrary('restore')},
+    {label:'存储管理',icon:<Icon name="database"/>,onSelect:showSettings},
     ...(activeGrants?[{label:'结束所有本机授权',icon:<Icon name="close"/>,onSelect:()=>run('',async()=>{
       await call('revokeAgents');setActiveGrants(0);notify('已结束本机授权')
     })}] as MenuEntry[]:[])
@@ -545,7 +616,8 @@ function App() {
           {loading && <button className="plain" title={progress.paused?'继续':'暂停'} aria-label={progress.paused?'继续':'暂停'} onClick={()=>run('',async()=>{const paused=!progress.paused;await call('pause',{paused});await refresh()})}><Icon name={progress.paused?'play':'pause'}/></button>}
           {(progress.error||progress.failed>0) && <button className="plain" aria-label="重试" title="重试" onClick={()=>run('',async()=>{await call('retry');await refresh()})}><Icon name="restore"/></button>}
         </div>}
-          <footer className="switcher"><Icon name="database" size={17}/><span>{lib.name}</span>{!isPreview && <Menu aria-label="管理文献库" items={libraryMenu}/>}</footer>
+          {isNative && <Button icon={<Icon name="settings"/>} onClick={showSettings}>设置</Button>}
+          <footer className="switcher"><Icon name="database" size={17}/><span>{lib.name}</span>{!isPreview && isNative && <Menu aria-label="管理文献库" items={libraryMenu}/>}</footer>
         </SidebarFooter>
       </Sidebar>
       <SidebarInset>
@@ -560,7 +632,7 @@ function App() {
             }}/>}
           </div>}
           <div className="search"><SearchField ref={input} value={query} aria-label={searchLabel} placeholder={searchLabel} trailing={!query ? <kbd>{isWindows?'Ctrl F':'⌘ F'}</kbd> : undefined} onValueChange={setQuery}/></div>
-          {!isPreview && !startupError && <>
+          {!isPreview && <>
             <div className="import-tools">
               <Button icon={<Icon name="plus"/>} title={`导入 PDF ${isWindows?'Ctrl+O':'⌘O'}`} aria-label="导入 PDF" variant="filled" onClick={()=>ingest()} disabled={!!busy}>PDF</Button>
               <Menu aria-label="更多导入方式" title="更多导入方式" icon={<Icon name="down"/>} items={[
@@ -573,22 +645,17 @@ function App() {
               setWordSeed((notes ? (checked.length ? targets : []) : picked).map(p=>p.id));setWordOpen(true)
             }}/>
           </>}
-          {!startupError && <Menu aria-label="更多操作" title="更多操作" items={[
+          <Menu aria-label="更多操作" title="更多操作" items={[
             ...(!isPreview?[
               {label:'导出 BibTeX',icon:<Icon name="export"/>,disabled:!targets.length||section==='trash',onSelect:()=>output(targets)},
               {label:'导出 BibLaTeX',icon:<Icon name="export"/>,disabled:!targets.length||section==='trash',onSelect:()=>output(targets,'biblatex')},
             ]:[]),
             {label:'复制引用键',icon:<Icon name="copy"/>,disabled:!targets.length||section==='trash',onSelect:()=>copyKeys(targets)},
             ...(!notes && !grid ? [{label:compact?'宽松列表':'紧凑列表',icon:<Icon name="list"/>,onSelect:()=>setCompact(!compact)}] : []),
-          ]}/>}
+          ]}/>
         </header>
         {term && truncated && <div className="search-limit" role="status"><Icon name="search" size={14}/>正文前 100 篇 · 还有更多</div>}
-        {startupError ? <div className="center"><Icon name="review" size={32}/><h2>{startupError}</h2>
-          {!isPreview && <>
-            <Button variant="filled" icon={<Icon name="folder"/>} onClick={()=>switchLibrary('openLibrary')}>{isWindows?'打开本机文献库':'打开文献库'}</Button>
-            <Button icon={<Icon name="restore"/>} onClick={()=>switchLibrary('restore')}>从备份恢复副本</Button>
-          </>}</div> :
-        notes ? <>
+        {notes ? <>
           <div className="list-tools note-tools">
             <Checkbox aria-label="选择全部摘录" disabled={!count} checked={!!count && checked.length===count} indeterminate={!!checked.length && checked.length<count}
               onCheckedChange={on=>setSelected(on?entries.map(entry=>entry.id):[])}/>
@@ -667,7 +734,7 @@ function App() {
             {!isPreview && detail?.drafts?.length ? <Conflict key={detail.drafts[0].token+':'+detail.version} paper={detail} onClose={()=>setDetails('')} resolve={paper=>run('保存核对结果',async()=>{
               try {await call('resolve',{paper,token:detail.drafts![0].token});setDetails('')}
               finally {await refresh()}
-            })}/> : detail && !detail.trashed && <Details key={detail.id} paper={detail} lib={lib} onClose={()=>setDetails('')} onCopy={()=>copyKeys([detail])} onRead={id=>open(lib.papers.find(p=>p.id===id)!)} onAction={(op,url='')=>run(op==='undoReference'?'撤销本次收录':op==='attachReference'?'选择本地 PDF':'下载 PDF',async()=>{
+            })}/> : detail && !detail.trashed && <Details saveDraft={saveDraft} key={detail.id} paper={detail} lib={lib} onClose={()=>setDetails('')} onCopy={()=>copyKeys([detail])} onRead={id=>open(lib.papers.find(p=>p.id===id)!)} onAction={(op,url='')=>run(op==='undoReference'?'撤销本次收录':op==='attachReference'?'选择本地 PDF':'下载 PDF',async()=>{
               if(isWindows&&(op==='attachReference'||op==='downloadReference')){
                 const generation=libraryGeneration.current
                 if(await (await windowsImport()).attachWindowsPDF(detail,op==='downloadReference'?url:undefined)){
@@ -690,6 +757,7 @@ function App() {
       </div>
       </SidebarInset>
     </SidebarProvider>
+    {settings && panel}
     <Modal className="import-dialog" open={importOpen} title={importText!==undefined?'粘贴标识符':'收录核对'} onOpenChange={open=>{if(!open)closeImport()}} footer={importText!==undefined ? <>
       <Button variant="filled" disabled={!importText.trim()||!!busy} onClick={()=>collectReferences(importText)}>开始查询</Button>
     </> : <>
@@ -736,7 +804,7 @@ function App() {
       </p>)}</div>
     </Dialog>
     {drag && <div className="drop"><Icon name="add" size={42}/>{isWindows?'拖放 PDF 或文件夹以导入':project||noteProject||'导入文献'}</div>}
-    {(busy||notice) && <div role="status" className="toast">{busy&&<Spinner size="sm"/>}{busy||notice}</div>}
+    {!settings && (busy||notice) && <div role="status" className="toast">{busy&&<Spinner size="sm"/>}{busy||notice}</div>}
   </>
 }
 
@@ -784,7 +852,8 @@ function Cover({paper}:{paper:Paper}) {
   return <div ref={ref} className="cover" data-metadata={!paper.pages}>{src?<img alt="" src={'data:image/jpeg;base64,'+src}/>:<><Icon name="doc" size={36}/>{!paper.pages&&<small>暂无 PDF</small>}</>}</div>
 }
 
-function Details({paper,lib,onClose,onCopy,onSave,onRead,onAction,onSource}:{
+function Details({paper,lib,onClose,onCopy,onSave,onRead,onAction,onSource,saveDraft}:{
+  saveDraft: {current: (()=>Promise<void>) | undefined}
   paper:Paper;lib:Library;onClose:()=>void;onCopy:()=>void;onSave:(p:Partial<Paper>)=>Promise<void>;onRead:(id:string)=>void;onAction:(op:'attachReference'|'downloadReference'|'undoReference',url?:string)=>void;onSource:(url:string)=>void
 }) {
   const [edit,setEdit]=useState<{base:Paper;draft:Paper;tags:string}>()
@@ -798,16 +867,19 @@ function Details({paper,lib,onClose,onCopy,onSave,onRead,onAction,onSource}:{
   if(JSON.stringify(draft.projects)!==JSON.stringify(base.projects)) changes.projects=draft.projects
   if(base.needsReview) changes.needsReview=false
   const stale=base.version!==paper.version
+  async function submit() {
+    if (!draft.title.trim() || saving) throw new Error('请先完成书目编辑')
+    setSaving(true)
+    try { await onSave({id:base.id,hash:base.hash,version:base.version,...changes}) }
+    finally { setSaving(false) }
+  }
+  useImperativeHandle(saveDraft,()=>edit && Object.keys(changes).length ? submit : undefined)
   return <aside className="details">
     <div><h2>书目详情</h2><button className="plain end" aria-label="关闭详情" onClick={onClose}><Icon name="close"/></button></div>
     <button className="key" title="复制引用键" aria-label={'复制引用键 '+paper.key} onClick={onCopy}><span>{paper.key}</span><Icon name="copy" size={15}/></button>
     {paper.originalKey&&paper.originalKey!==paper.key&&<p className="original-key">原键 · <code>{paper.originalKey}</code></p>}
     {!isPreview && !paper.pages&&<button className="attachment" type="button" onClick={()=>onAction('attachReference')}><Icon name="add" size={15}/><span>选择本地 PDF</span><Icon name="arrow" size={14}/></button>}
-    <form onSubmit={e=>{
-      e.preventDefault();setSaving(true)
-      onSave({id:base.id,hash:base.hash,version:base.version,...changes})
-        .catch(()=>setSaving(false))
-    }}>
+    <form onSubmit={e=>{e.preventDefault();void submit().catch(()=>{})}}>
       <div className="metadata">
       {fields.map(([key,label])=><label key={key} className={key}>{label}
         {key==='title'?<textarea required rows={3} value={draft.title} onChange={e=>setDraft({...draft,title:e.target.value})}/>:

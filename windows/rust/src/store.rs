@@ -40,12 +40,16 @@ impl Store {
             bail!("文献库附件目录无效")
         }
         let path = root.join("library.sqlite");
-        if !create && !path.is_file() {
-            bail!("请先在 RefShelf 中打开文献库")
+        match path.symlink_metadata() {
+            Ok(meta) if !meta.is_file() => bail!("文献库数据库文件无效"),
+            Err(e) if create && e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e).context("找不到文献库数据库，请检查磁盘和目录"),
+            _ => {}
         }
         let db = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_NOFOLLOW
                 | if create {
                     OpenFlags::SQLITE_OPEN_CREATE
                 } else {
@@ -59,12 +63,19 @@ impl Store {
 
     pub fn read_only(root: &Path) -> Result<Self> {
         let root = root.canonicalize().context("找不到文献库")?;
-        if !root.is_dir() || !root.join("files").is_dir() {
+        let files = root.join("files");
+        if !root.is_dir()
+            || !files.is_dir()
+            || files.canonicalize()? != files
+            || !root.join("library.sqlite").symlink_metadata()?.is_file()
+        {
             bail!("文献库目录无效")
         }
         let db = Connection::open_with_flags(
             root.join("library.sqlite"),
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
         db.pragma_update(None, "trusted_schema", "OFF")?;
         Self::check_schema(&db)?;
@@ -901,102 +912,113 @@ impl Store {
     }
 
     pub fn backup(&self, destination: &Path) -> Result<()> {
+        self.copy_snapshot(destination, |_| {})
+    }
+
+    pub fn restore(source: &Path, destination: &Path) -> Result<()> {
+        Self::read_only(source)?.copy_snapshot(destination, |_| {})
+    }
+
+    // Reserve SQLite's writer slot on a second connection. The backup API needs
+    // its source connection to remain readable without a write transaction.
+    pub(crate) fn reserve_writer(&self) -> Result<Connection> {
+        let guard = Connection::open_with_flags(
+            self.root.join("library.sqlite"),
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        guard.busy_timeout(std::time::Duration::ZERO)?;
+        guard
+            .execute_batch("BEGIN IMMEDIATE")
+            .context("文献库正在写入，请结束相关任务后重试")?;
+        Ok(guard)
+    }
+
+    pub(crate) fn copy_snapshot(&self, destination: &Path, progress: impl Fn(&str)) -> Result<()> {
         if !destination.is_absolute() || inside(&self.root, destination)? {
             bail!("请选择文献库以外的空目录")
-        };
-        if destination.exists()
-            && (!destination.is_dir() || destination.read_dir()?.next().is_some())
+        }
+        if destination.try_exists()?
+            && (!destination.symlink_metadata()?.is_dir()
+                || destination.read_dir()?.next().is_some())
         {
             bail!("请选择空目录")
-        };
-        let parent = destination
-            .parent()
-            .ok_or_else(|| anyhow!("备份目录无效"))?;
-        let stage = parent.join(format!(".{}.refshelf-backup", Uuid::new_v4()));
-        fs::create_dir_all(stage.join("files"))?;
-        let mut target = Connection::open(stage.join("library.sqlite"))?;
-        Backup::new(&self.db, &mut target)?.run_to_completion(
-            100,
-            std::time::Duration::from_millis(10),
-            None,
-        )?;
-        drop(target);
-        for entry in self.paper_files()? {
-            fs::copy(
-                self.root.join("files").join(&entry),
-                stage.join("files").join(entry),
-            )?;
         }
-        Self::validate_backup(&stage)?;
-        if destination.exists() {
-            fs::remove_dir(destination)?
+        let parent = destination.parent().context("目标目录无效")?;
+        let stage = tempfile::Builder::new()
+            .prefix(".refshelf-")
+            .tempdir_in(parent)
+            .context("无法在目标磁盘创建临时目录，请检查写入权限")?;
+        let files = self.root.join("files");
+        if files.canonicalize()? != files {
+            bail!("附件目录无效")
         }
-        fs::rename(stage, destination)?;
-        Ok(())
-    }
-    pub fn restore(source: &Path, destination: &Path) -> Result<()> {
-        let source = source.canonicalize()?;
-        Self::validate_backup(&source)?;
-        if !destination.is_absolute() || inside(&source, destination)? {
-            bail!("恢复目录不能位于备份内")
-        };
-        if destination.exists()
-            && (!destination.is_dir() || destination.read_dir()?.next().is_some())
-        {
-            bail!("请选择空目录")
-        };
-        let parent = destination
-            .parent()
-            .ok_or_else(|| anyhow!("恢复路径无效"))?;
-        let stage = parent.join(format!(".{}.refshelf-restore", Uuid::new_v4()));
-        fs::create_dir_all(stage.join("files"))?;
-        // A library copy may still have committed pages in its WAL.
-        let original = Self::read_only(&source)?;
-        let mut copy = Connection::open(stage.join("library.sqlite"))?;
-        Backup::new(&original.db, &mut copy)?.run_to_completion(
+        let output = stage.path().join("files");
+        fs::create_dir(&output)?;
+        progress("复制文献库");
+        let tx = self.db.unchecked_transaction()?;
+        let count: i64 = tx.query_row("SELECT count(*) FROM papers", [], |r| r.get(0))?;
+        let mut copy = Connection::open(stage.path().join("library.sqlite"))?;
+        Backup::new(&tx, &mut copy)?.run_to_completion(
             100,
             std::time::Duration::from_millis(10),
             None,
         )?;
         drop(copy);
-        for name in original.paper_files()? {
-            let attachment = source.join("files").join(&name);
-            if !attachment.symlink_metadata()?.is_file() {
-                bail!("备份原件无效")
+        progress("复制原件");
+        let attachments = self.paper_files()?;
+        for name in &attachments {
+            let attachment = files.join(name);
+            let meta = attachment.symlink_metadata().context("找不到库内原件")?;
+            if !meta.is_file() || meta.len() > MAX_PDF_BYTES as u64 {
+                bail!("库内原件无效")
             }
-            fs::copy(attachment, stage.join("files").join(name))?;
+            let mut copy = fs::File::create_new(output.join(name))?;
+            std::io::copy(&mut fs::File::open(attachment)?, &mut copy)?;
+            copy.sync_all()?;
         }
-        Self::validate_backup(&stage)?;
-        if destination.exists() {
-            fs::remove_dir(destination)?
-        }
-        fs::rename(stage, destination)?;
-        Ok(())
-    }
-    fn validate_backup(root: &Path) -> Result<()> {
-        let root = root.canonicalize()?;
-        if !root.join("library.sqlite").is_file() || !root.join("files").is_dir() {
-            bail!("备份格式不兼容")
-        };
-        let store = Self::read_only(&root)?;
-        let integrity: String = store
+        tx.commit()?;
+        progress("校验数据库和原件");
+        let checked = Self::read_only(stage.path())?;
+        let integrity: String = checked
             .db
             .query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
-        if integrity != "ok" {
-            bail!("备份数据库校验失败")
-        };
-        for entry in store.paper_files()? {
-            let id = entry.strip_suffix(".pdf").unwrap();
-            store.pdf(id)?;
+        let copied: i64 = checked
+            .db
+            .query_row("SELECT count(*) FROM papers", [], |r| r.get(0))?;
+        if integrity != "ok" || count != copied || checked.paper_files()? != attachments {
+            bail!("文献库副本校验失败")
         }
+        for entry in attachments {
+            checked.pdf(entry.strip_suffix(".pdf").unwrap())?;
+        }
+        drop(checked);
+
+        // Never remove a populated destination, even if it changed during the copy.
+        let existed = destination.try_exists()?;
+        if existed {
+            fs::remove_dir(destination).context("目标目录必须为空且可写")?;
+        }
+        if let Err(error) = fs::rename(stage.path(), destination) {
+            if existed {
+                let _ = fs::create_dir(destination);
+            }
+            return Err(error.into());
+        }
+        let _ = stage.keep();
         Ok(())
     }
+
     fn paper_files(&self) -> Result<Vec<String>> {
-        let mut statement = self.db.prepare("SELECT id FROM papers WHERE pages>0")?;
-        statement
-            .query_map([], |r| Ok(format!("{}.pdf", r.get::<_, String>(0)?)))?
-            .collect::<rusqlite::Result<_>>()
-            .map_err(Into::into)
+        let mut statement = self
+            .db
+            .prepare("SELECT id FROM papers WHERE pages>0 ORDER BY id")?;
+        let ids = statement.query_map([], |r| r.get::<_, String>(0))?;
+        ids.map(|id| {
+            let id = id?;
+            valid_uuid(&id)?;
+            Ok(format!("{id}.pdf"))
+        })
+        .collect()
     }
 }
 

@@ -1,6 +1,6 @@
 [package]
 name = "refshelf"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2024"
 publish = false
 default-run = "RefShelf"
@@ -24,7 +24,7 @@ uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-webview = { version = "0.101", features = ["system"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp"] }
 
 [profile.release]
 strip = true

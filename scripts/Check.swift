@@ -41,8 +41,14 @@ struct Check {
             try FileManager.default.copyItem(at: source, to: URL(fileURLWithPath: path))
         }
         let original = try Data(contentsOf: source)
+        let suite = "RefShelf.Check." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let storage = LibraryLocation(defaults: defaults, support: temp)
+        guard storage.info()["status"] as? String == "first", !FileManager.default.fileExists(atPath: storage.defaultRoot.path)
+        else { throw Problem("首次使用不应选中或创建空库") }
         let root = temp.appendingPathComponent("Library")
-        let library = try Library(root: root)
+        let (library, _) = try storage.activate(root, create: true)
         try library.addProject("Review")
         let report = try library.importPDFs([source, source], project: "Review")
         guard report["added"] as? Int == 1, report["duplicates"] as? Int == 1,
@@ -59,7 +65,10 @@ struct Check {
             throw Problem("旧版本覆盖了修改")
         } catch let problem as Problem where problem.message.contains("已被修改") {}
 
-        let reopened = try Library(root: root)
+        let restart = LibraryLocation(defaults: UserDefaults(suiteName: suite)!, support: temp)
+        guard let selected = restart.selected, restart.info()["path"] as? String == library.root.path,
+              restart.info()["status"] as? String == "ready" else { throw Problem("重启未保留自选目录") }
+        let (reopened, _) = try restart.activate(selected)
         let copy = try reopened.file(id)
         guard let saved = try reopened.snapshot()["papers"] as? [JSON],
               saved.first(where: { $0["title"] as? String == "Evidence & methods" })?["key"] as? String == key,
@@ -80,6 +89,8 @@ struct Check {
         paper["doi"] = "https://doi.org/10.1234/test_a"
         paper["url"] = "https://example.org/a_b?x=1&y=2"
         paper["pmid"] = "123456"
+        paper["marks"] = [["id": "mark", "hash": paper["hash"]!, "page": 1, "text": "effect",
+                           "boxes": [[0.1, 0.1, 0.2, 0.03]], "note": "Review", "translation": ""]] as [JSON]
         _ = try reopened.save(paper, actor: "desktop:import")
         for format in ["bibtex", "biblatex"] {
             let output = try reopened.bib([id, id], format: format)
@@ -137,5 +148,26 @@ struct Check {
               try Data(contentsOf: backup.appendingPathComponent("files/\(id).pdf")) == backupPDF
         else { throw Problem("恢复失败改变了工作库或备份") }
         print("通过 · 收录去重 → 修订及冲突草稿 → 重开查找原件 → BibTeX \(key) → 独立备份与恢复")
+        defaults.set(backup, forKey: "lastLibraryBackup")
+        do {
+            _ = try restart.withAccess(exclusive: true) { try restart.migrate(reopened, to: backup) { _ in } }
+            throw Problem("未拒绝非空目录")
+        } catch let problem as Problem where problem.message.contains("已有内容") {}
+        guard restart.selected?.path == reopened.root.path,
+              try Data(contentsOf: backup.appendingPathComponent("library.sqlite")) == backupDatabase
+        else { throw Problem("拒绝覆盖时改变了活动库或备份") }
+        let destination = temp.appendingPathComponent("Moved")
+        _ = try restart.withAccess(exclusive: true) { try restart.migrate(reopened, to: destination) { _ in } }
+        guard let moved = restart.selected, moved.lastPathComponent == "Moved",
+              restart.info()["previousPath"] as? String == reopened.root.path,
+              restart.info()["backupPath"] as? String == backup.path
+        else { throw Problem("迁移未切换到新库或丢失来源和备份路径") }
+        let migrated = try Library(root: moved, create: false)
+        guard let mark = (try migrated.load(id)["marks"] as? [JSON])?.first,
+              mark["text"] as? String == "effect", mark["note"] as? String == "Review",
+              try Data(contentsOf: migrated.file(id)) == original,
+              try Data(contentsOf: reopened.file(id)) == original, try Data(contentsOf: source) == original
+        else { throw Problem("迁移后原件、批注或笔记不完整") }
+        print("通过 · 首次选址、重开、迁移与新旧库原件、批注和笔记")
     }
 }

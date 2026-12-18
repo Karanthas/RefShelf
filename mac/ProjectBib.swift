@@ -47,7 +47,16 @@ struct ProjectBib {
     }
 
     private func libraryKey(_ library: URL) throws -> String {
-        "projectBibliography." + digest(Data(try canonicalDirectory(library).path.utf8))
+        key(forCanonicalRoot: try canonicalDirectory(library))
+    }
+
+    private func key(forCanonicalRoot root: URL) -> String {
+        "projectBibliography." + digest(Data(root.path.utf8))
+    }
+
+    // A newly created directory can reuse a path whose previous library was moved away.
+    func forgetBindings(for newLibrary: Library) {
+        defaults.removeObject(forKey: key(forCanonicalRoot: newLibrary.root))
     }
 
     private func records(_ library: URL) throws -> [Link] {

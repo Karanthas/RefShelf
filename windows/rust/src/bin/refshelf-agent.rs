@@ -1,5 +1,10 @@
 use anyhow::{Result, bail};
-use refshelf::{Store, agent::Agent, data_root, library_path};
+use refshelf::{
+    Store,
+    agent::Agent,
+    data_root, library_path,
+    system::{local_library, preferences, session_lock},
+};
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 
@@ -48,9 +53,13 @@ fn run() -> Result<()> {
     if !matches!(mode.as_str(), "--cli" | "--mcp") {
         bail!("仅支持 --cli 或 --mcp")
     }
-    let root = library_path(&data_root()?)?;
+    let base = data_root()?;
+    let startup = session_lock(&base, false)?;
+    let root = local_library(&library_path(&base)?)?;
+    let generation = preferences(&base)?["libraryGeneration"].clone();
     let store = Store::open(&root, false)?;
     let mut agent = Agent::production(&store)?;
+    drop(startup);
     for line in io::stdin().lock().lines() {
         let line = line?;
         if line.trim().is_empty() {
@@ -67,6 +76,28 @@ fn run() -> Result<()> {
                 continue;
             }
         };
+        let error = |message: &str| {
+            if mode == "--cli" {
+                write(&json!({"error":message}));
+            } else if request.get("id").is_some() {
+                write(
+                    &json!({"jsonrpc":"2.0","id":request["id"],"error":{"code":-32001,"message":message}}),
+                );
+            }
+        };
+        let _request_lock = match session_lock(&base, false) {
+            Ok(lock) => lock,
+            Err(e) => {
+                error(&e.to_string());
+                continue;
+            }
+        };
+        if !preferences(&base).is_ok_and(|p| p["libraryGeneration"] == generation)
+            || !library_path(&base).is_ok_and(|path| path.canonicalize().is_ok_and(|p| p == root))
+        {
+            error("文献库已切换或不可用，请重新启动 Agent 并授权");
+            break;
+        }
         if mode == "--cli" {
             write(
                 &agent

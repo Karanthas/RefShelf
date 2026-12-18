@@ -62,7 +62,7 @@ extension Agent {
             if apply, let prior = try operation(id) {
                 guard prior["digest"] as? String == digest else { throw Problem("操作编号已用于不同内容") }
                 response["items"] = try receipt(prior, kind: kind, grant: grant)["items"]
-                try library.run("COMMIT")
+                try commit()
                 return response
             }
             let results: [JSON]
@@ -80,7 +80,7 @@ extension Agent {
                                 [id, kind, digest, try encode(record), Date().timeIntervalSince1970])
             }
             _ = try active(kind)
-            try library.run("COMMIT")
+            try commit()
             importedIDs.formUnion(created)
             return response
         } catch {
@@ -203,8 +203,7 @@ extension Agent {
                 try library.run("UPDATE agent_operations SET response=? WHERE operation_id=? AND kind=?",
                                 [try encode(record), id, kind])
             }
-            guard grant.expires > Date() else { throw Problem("Agent 授权已过期") }
-            try library.run("COMMIT")
+            try commit()
             return ["operationID": id, "kind": kind, "project": grant.project, "items": output,
                     "created": row["created"]!, "client": record["client"]!]
         } catch {

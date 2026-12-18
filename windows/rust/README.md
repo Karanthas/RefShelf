@@ -7,7 +7,7 @@
 需要 Windows x64 和 [Evergreen WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/#download-section)。安装器检测运行时，缺少时可打开微软下载页。离线安装请使用该页的 x64 独立安装程序。安装器为当前用户注册 `refshelf://open` 和 `refshelf://import`。便携版需完整解压，系统关联保持原状。
 
 1. 先用旧版「备份文献库」，另存 Preferences、已绑定的 .bib 和 Word 文稿，退出旧版与 Agent。
-2. 新程序默认位于 `%LOCALAPPDATA%\Programs\RefShelf Native`。先看副本时，运行下面的命令。临时库关闭项目书目回写，退出即丢弃。
+2. 程序默认位于 `%LOCALAPPDATA%\Programs\RefShelf Native`。新安装可另选可写空目录。升级沿用原目录，程序换盘需先卸载再安装，并更新 MCP 中的绝对路径。要迁移论文与笔记，请在「设置 → 存储管理」选择「迁移当前库…」。先试用副本时，运行下面的命令。临时库关闭项目书目回写，退出即丢弃。
 3. 回退前先保存此次改动。退出原生版及 Agent，再用旧版打开保留的副本。原备份不包含后续笔记。需要恢复旧协议时重装旧版安装包。
 
 ```powershell
@@ -52,4 +52,4 @@ export AR_x86_64_pc_windows_gnu=llvm-ar
 npm run release:windows
 ```
 
-脚本校验 WebView2 Loader、PDFium、OCR DLL 和模型摘要，输出到 `build/release/v1.1.0-windows-native/`。旧安装包单独保留。调试测试可设置 `REFSHELF_ENGINE_DIR` 指向当前平台的 PDFium 目录，运行 `cargo test --manifest-path windows/rust/Cargo.toml --test headless -- --ignored`。授权使用测试回调，正式程序仅调用系统审批窗。Windows 真机验证已暂缓。
+脚本校验 WebView2 Loader、PDFium、OCR DLL 和模型摘要，输出到 `build/release/v1.2.0-windows-native/`。旧安装包单独保留。调试测试可设置 `REFSHELF_ENGINE_DIR` 指向当前平台的 PDFium 目录，运行 `cargo test --manifest-path windows/rust/Cargo.toml --test headless -- --ignored`。授权使用测试回调，正式程序仅调用系统审批窗。Windows 真机验证已暂缓。

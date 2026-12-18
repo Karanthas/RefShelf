@@ -1,6 +1,9 @@
 import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent} from 'react'
-import {Button, Glass, Spinner, Switch, Toolbar} from 'glisse'
-import {getDocument, GlobalWorkerOptions, PDFDataRangeTransport, TextLayer, type PDFDocumentProxy, type PDFPageProxy, type RenderTask} from 'pdfjs-dist'
+import {Button, Glass, Select, Spinner, Switch, Toolbar} from 'glisse'
+import {createPortal} from 'react-dom'
+import {AnnotationEditorType, AnnotationMode, getDocument, GlobalWorkerOptions, PDFDataRangeTransport, type PDFDocumentProxy, type PDFPageProxy} from 'pdfjs-dist'
+import {EventBus, LinkTarget, PDFLinkService, PDFViewer} from 'pdfjs-dist/web/pdf_viewer.mjs'
+import 'pdfjs-dist/web/pdf_viewer.css'
 import worker from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import {Icon} from './Icons'
 import {call, copy, isPreview, isWindows, sourceLink, type Box, type Hit, type IndexedPage, type Mark, type Paper} from './native'
@@ -9,12 +12,14 @@ import './reader.css'
 GlobalWorkerOptions.workerSrc = worker
 
 type Props = {paper: Paper; hit?: Hit; onBack: () => void; onSave: (p: Paper) => Promise<Paper>; notify: (text: string) => void}
-type Position = {page: number; zoom: number; top: number; left: number}
+type Fit = 'page-width' | 'page-fit'
+type Position = {page: number; zoom: number; fit?: Fit; top: number; left: number}
+type Sheet = {page: number; wrapper: HTMLElement}
 type Block = IndexedPage['blocks'][number] & {
   confidence?: number; corrected?: boolean; ocr?: boolean; words?: {text: string; box: Box}[]
 }
-type Size = {width: number; height: number}
 type Index = {ocr: boolean; blocks: Block[]; pending?: boolean; partial?: boolean; error?: string}
+type Piece = Pick<Mark, 'text' | 'page' | 'boxes'>
 type Focus = {page: number; box: Box}
 type OutlineItem = {title: string; dest?: unknown; items?: OutlineItem[]}
 const parts = (mark: Mark) => [mark, ...mark.segments ?? []]
@@ -22,11 +27,11 @@ const source = (mark: Mark) => parts(mark).map(p => p.text).join('\n')
 const bounds = ([x, y, w, h]: Box) => ({left: x * 100 + '%', top: y * 100 + '%', width: w * 100 + '%', height: h * 100 + '%'})
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error)
 const uncertain = (b: Block) => !b.corrected && (b.confidence ?? 1) < 0.8
-const clampZoom = (n: number) => Math.max(40, Math.min(250, Math.round(n)))
+const clampZoom = (n: number) => Math.max(10, Math.min(800, Math.round(n)))
 
 export default function Reader(props: Props) {
   const {paper: {id, hash}, onBack, notify} = props
-  const [opened, setOpened] = useState<{pdf: PDFDocumentProxy; initial: Position; size: Size}>()
+  const [opened, setOpened] = useState<{pdf: PDFDocumentProxy; initial: Position; initialSheet: PDFPageProxy}>()
   const [error, setError] = useState('')
   useEffect(() => {
     let closed = false
@@ -34,17 +39,23 @@ export default function Reader(props: Props) {
     const controller = new AbortController()
     let ticket: string | undefined
     async function open() {
-      const [data, saved] = await Promise.all([isWindows ? call<{token:string;length:number}>('pdfTicket',{id,hash}) : call<string>('pdf', {id}), call<string>('position', {id})])
+      const [data, saved] = await Promise.all([isWindows ? call<{token:string;length:number}>('pdfTicket',{id,hash}) : call<string>('pdf', {id}), call<string>('position', {id}).catch(() => '')])
       if (typeof data !== 'string') {
         ticket=data.token
         if (closed) {void call('closePDF',{token:ticket}).catch(()=>{});return}
       }
       if (closed) return
-      const initial = {page: 1, zoom: 100, top: 0, left: 0}
+      const initial: Position = {page: 1, zoom: 100, fit: 'page-width', top: 0, left: 0}
       if (saved) {
         try {
           const p = JSON.parse(saved)
-          if (p.hash === hash && Number.isInteger(p.page) && p.zoom >= 40 && p.zoom <= 250) Object.assign(initial, {page: p.page, zoom: p.zoom, top: +p.top || 0, left: +p.left || 0})
+          if (p.hash === hash && Number.isInteger(p.page) && Number.isFinite(p.zoom) && p.zoom > 0) {
+            initial.page = p.page
+            initial.fit = p.fit === 'page-width' || p.fit === 'page-fit' ? p.fit : undefined
+            initial.zoom = clampZoom(p.zoom)
+            initial.top = Number.isFinite(p.top) ? p.top : 0
+            initial.left = Number.isFinite(p.left) ? p.left : 0
+          }
         } catch { notify('阅读位置已重置') }
       }
       const options = {cMapUrl: '/cmaps/', cMapPacked: true, standardFontDataUrl: '/standard_fonts/', wasmUrl: '/wasm/', useWorkerFetch: false}
@@ -76,8 +87,10 @@ export default function Reader(props: Props) {
       }
       const pdf = await task.promise
       if (closed) return
-      const {width, height} = (await pdf.getPage(1)).getViewport({scale: 1})
-      if (!closed) setOpened({pdf, initial, size: {width, height}})
+      const {hit} = props
+      const destination = hit?.id === id && (!hit.hash || hit.hash === hash) && validPage(pdf, hit.page) ? hit.page : initial.page
+      const initialSheet = await pdf.getPage(validPage(pdf, destination) ? destination : 1)
+      if (!closed) setOpened({pdf, initial, initialSheet})
     }
     open().catch(e => { if (!closed) setError(errorText(e)) })
     return () => {
@@ -94,14 +107,21 @@ export default function Reader(props: Props) {
   </div></div>
 }
 
-function DocumentView({paper, hit, pdf, initial, size, notify, onSave, onBack}: Props & {pdf: PDFDocumentProxy; initial: Position; size: Size}) {
+function validPage(pdf: PDFDocumentProxy, n: number) {
+  return n >= 1 && n <= pdf.numPages && Number.isInteger(n)
+}
+
+function DocumentView({paper, hit, pdf, initial, initialSheet, notify, onSave, onBack}: Props & {pdf: PDFDocumentProxy; initial: Position; initialSheet: PDFPageProxy}) {
   const {id, hash, marks} = paper
-  const validPage = (n: number) => n >= 1 && n <= pdf.numPages && Number.isInteger(n)
-  const valid = (m: Mark) => m.hash === hash && parts(m).every(p => validPage(p.page))
-  const target = hit?.id === id && validPage(hit.page) && (!hit.hash || hit.hash === hash) ? hit : undefined
-  const [page, setPage] = useState(target?.page ?? (validPage(initial.page) ? initial.page : 1))
+  const valid = (m: Mark) => m.hash === hash && parts(m).every(p => validPage(pdf, p.page))
+  const target = hit?.id === id && hit.page === initialSheet.pageNumber && (!hit.hash || hit.hash === hash) ? hit : undefined
+  const [page, setPage] = useState(initialSheet.pageNumber)
   const [zoom, setZoom] = useState(initial.zoom)
-  const [fit, setFit] = useState(false)
+  const [fit, setFit] = useState(initial.fit)
+  const [sheets, setSheets] = useState<Sheet[]>([])
+  const [canReturn, setCanReturn] = useState(false)
+  const history = useRef<Position[]>([])
+  const viewer = useRef<PDFViewer | null>(null)
   const [focus, setFocus] = useState<Focus | undefined>(target?.box ? {page: target.page, box: target.box} : undefined)
   const [region, setRegion] = useState<number>()
   const [regionPending, setRegionPending] = useState(false)
@@ -130,61 +150,118 @@ function DocumentView({paper, hit, pdf, initial, size, notify, onSave, onBack}: 
   const [saving, setSaving] = useState(false)
   const [translating, setTranslating] = useState(false)
   const [failure, setFailure] = useState('')
-  const request = useRef(0), findRequest = useRef(0), persistTimer = useRef(0), scrollFrame = useRef(0)
-  const restored = useRef(false)
-  const anchor = useRef<{page: number; fraction: number} | undefined>(undefined)
+  const request = useRef(0), findRequest = useRef(0), persistTimer = useRef(0)
   const findTimer = useRef(0)
   const stage = useRef<HTMLDivElement>(null), findInput = useRef<HTMLInputElement>(null)
-  const position = useRef<Position>(target ? {page, zoom, top: 0, left: 0} : initial)
+  const start: Position = target ? {...initial, page, top: 0, left: 0} : {...initial, page}
   const report = useCallback((e: unknown) => notify(errorText(e)), [notify])
   const currentIndex = indexes[page]
 
-  const persist = useCallback(() => {
-    clearTimeout(persistTimer.current)
-    call('position', {id, value: JSON.stringify({...position.current, hash})}).catch(report)
-  }, [id, hash, report])
-  const remember = useCallback((currentPage = page) => {
-    const el = stage.current
-    if (!el) return
-    const sheet = el.querySelector<HTMLElement>(`[data-page="${currentPage}"]`)
-    position.current = {page: currentPage, zoom, top: el.scrollTop - (sheet?.offsetTop ?? 0), left: el.scrollLeft}
-    clearTimeout(persistTimer.current)
-    persistTimer.current = window.setTimeout(persist, 300)
-  }, [page, zoom, persist])
-  useEffect(() => { pdf.getOutline().then(value => setOutline((value ?? []) as OutlineItem[])).catch(report) }, [pdf, report])
-  useEffect(() => {
-    if (hit && !target) notify('原页位置待核')
-    const timer = window.setTimeout(() => {
-      const n = target?.page ?? initial.page
-      const el = stage.current, sheet = el?.querySelector<HTMLElement>(`[data-page="${n}"]`)
-      if (el && sheet) el.scrollTo(initial.left, sheet.offsetTop + (target ? 0 : initial.top))
-    })
-    window.addEventListener('pagehide', persist)
-    return () => {
-      clearTimeout(timer); clearTimeout(findTimer.current); cancelAnimationFrame(scrollFrame.current)
-      request.current++; findRequest.current++; void call('cancelTranslation').catch(report)
-      window.removeEventListener('pagehide', persist); persist()
+  function snapshot(view: PDFViewer): Position {
+    const page = view.currentPageNumber, sheet = view.getPageView(page - 1).div
+    const mode = view.currentScaleValue
+    return {page, zoom: Math.round(view.currentScale * 100), fit: mode === 'page-width' || mode === 'page-fit' ? mode : undefined,
+      top: view.container.scrollTop - sheet.offsetTop, left: view.container.scrollLeft}
+  }
+  function pushLocation() {
+    const view = viewer.current
+    if (!view?.pagesCount) return
+    history.current.push(snapshot(view))
+    setCanReturn(true)
+  }
+  function restore(view: PDFViewer, position: Position, box?: Box) {
+    view.currentPageNumber = position.page
+    view.currentScaleValue = position.fit ?? String(position.zoom / 100)
+    if (box) locate(view, position.page, box)
+    else {
+      const sheet = view.getPageView(position.page - 1).div
+      view.container.scrollTo(position.left, sheet.offsetTop + position.top)
     }
-  }, [])
-
-  function restorePosition() {
-    if (restored.current) return
-    const n = target?.page ?? initial.page
-    const el = stage.current, sheet = el?.querySelector<HTMLElement>(`[data-page="${n}"]`)
-    if (!el || !sheet) return
-    if (target) locate(n, target.box)
-    else el.scrollTo(initial.left, sheet.offsetTop + initial.top)
-    restored.current = true
+    view.update()
   }
-
-  function locate(n: number, box?: Box, smooth = false) {
-    const el = stage.current, sheet = el?.querySelector<HTMLElement>(`[data-page="${n}"]`)
-    if (!el || !sheet) return
-    const left = box ? sheet.offsetLeft + (box[0] + box[2] / 2) * sheet.offsetWidth - el.clientWidth / 2 : el.scrollLeft
-    const top = box ? sheet.offsetTop + (box[1] + box[3] / 2) * sheet.offsetHeight - el.clientHeight / 2 : sheet.offsetTop - 18
-    el.scrollTo({left, top, behavior: smooth ? 'smooth' : 'auto'})
-    position.current = {page: n, zoom, top: top - sheet.offsetTop, left: Math.max(0, left)}
+  function goBack() {
+    const saved = history.current.pop()
+    if (!saved || !viewer.current) return
+    dismiss()
+    restore(viewer.current, saved)
+    setCanReturn(history.current.length > 0)
   }
+  useEffect(() => { pdf.getOutline().then(value => setOutline((value ?? []) as OutlineItem[])).catch(report) }, [pdf, report])
+  useLayoutEffect(() => {
+    const container = stage.current!, controller = new AbortController(), {signal} = controller
+    const eventBus = new EventBus()
+    const linkService = new class extends PDFLinkService {
+      override addLinkAttributes(link: HTMLAnchorElement, url: string) {
+        if (!isPreview && /^https?:\/\//i.test(url)) super.addLinkAttributes(link, url)
+      }
+      override async goToDestination(dest: string | unknown[]) {
+        pushLocation()
+        setFocus(undefined)
+        await super.goToDestination(dest)
+      }
+    }({eventBus, ignoreDestinationZoom: true, externalLinkTarget: LinkTarget.BLANK, externalLinkRel: 'noopener noreferrer'})
+    const options = {container, eventBus, linkService, abortSignal: signal, enableAutoLinking: false,
+      annotationEditorMode: AnnotationEditorType.DISABLE, annotationMode: AnnotationMode.ENABLE,
+      enableDetailCanvas: true, maxCanvasPixels: 12_000_000, maxCanvasDim: 8192}
+    const view = viewer.current = new PDFViewer(options)
+    linkService.setViewer(view)
+    linkService.setDocument(pdf)
+    if (hit && !target) notify('原页位置待核')
+    let ready = false
+    function persist() {
+      clearTimeout(persistTimer.current)
+      if (ready) void call('position', {id, value: JSON.stringify({...snapshot(view), hash})}).catch(report)
+    }
+    function syncSheets() {
+      // The bounded viewer cache owns these wrappers and removes them on eviction.
+      const next: Sheet[] = []
+      for (const {id: page, div} of view.getCachedPageViews()) {
+        const wrapper = div.querySelector('.canvasWrapper')
+        if (wrapper && div.offsetTop < container.scrollTop + container.clientHeight && div.offsetTop + div.clientHeight > container.scrollTop) {
+          next.push({page, wrapper})
+        }
+      }
+      next.sort((a, b) => a.page - b.page)
+      setSheets(old => old.length === next.length && old.every((sheet, i) => sheet.wrapper === next[i].wrapper) ? old : next)
+    }
+    eventBus.on('pagesinit', () => {
+      const sheet = view.getPageView(start.page - 1)
+      if (!sheet.pdfPage) sheet.setPdfPage(initialSheet)
+      restore(view, start, target?.box)
+      ready = true
+    }, {signal})
+    eventBus.on('pagerendered', ({pageNumber, error}: {pageNumber: number; error?: unknown}) => {
+      if (error) notify('第 ' + pageNumber + ' 页载入失败')
+      syncSheets()
+    }, {signal})
+    eventBus.on('updateviewarea', () => {
+      const position = snapshot(view)
+      setPage(position.page)
+      setZoom(position.zoom)
+      setFit(position.fit)
+      syncSheets()
+      clearTimeout(persistTimer.current)
+      persistTimer.current = window.setTimeout(persist, 300)
+    }, {signal})
+    // Keep internal PDF clicks in the viewer, including modified clicks that would open a new tab.
+    container.addEventListener('auxclick', e => {
+      if (e.target instanceof Element && e.target.closest('.annotationLayer a[href^="#"]')) e.preventDefault()
+    }, {signal})
+    window.addEventListener('pagehide', persist, {signal})
+    bindZoom(view, signal)
+    view.setDocument(pdf)
+    return () => {
+      persist()
+      clearTimeout(findTimer.current)
+      request.current++; findRequest.current++; void call('cancelTranslation').catch(report)
+      controller.abort()
+      // PDF.js accepts null to cancel all pages and detach its document listeners.
+      view.setDocument(null!)
+      void view.l10n?.destroy()
+      linkService.setDocument(null)
+      viewer.current = null
+    }
+  }, [pdf])
   function dismiss() {
     request.current++; setRegion(undefined); setRegionPending(false); setFocus(undefined)
     if (translating) void call('cancelTranslation').catch(report)
@@ -193,38 +270,18 @@ function DocumentView({paper, hit, pdf, initial, size, notify, onSave, onBack}: 
     window.getSelection()?.removeAllRanges()
   }
   function jump(n: number, box?: Box, smooth = false) {
-    if (!validPage(n)) return
-    restored.current = true
-    dismiss(); setPage(n); setFocus(box ? {page: n, box} : undefined)
-    window.setTimeout(() => locate(n, box, smooth))
+    const view = viewer.current
+    if (!validPage(pdf, n) || !view?.pagesCount) return
+    pushLocation()
+    dismiss(); setFocus(box ? {page: n, box} : undefined)
+    locate(view, n, box, smooth)
   }
-  function resize(next: number, fitted = false) {
-    const value = clampZoom(next)
-    setFit(fitted)
-    if (value === zoom) return
-    const el = stage.current, sheet = el?.children[page - 1] as HTMLElement | undefined
-    if (el && sheet) anchor.current = {page, fraction: (el.scrollTop + el.clientHeight / 2 - sheet.offsetTop) / sheet.offsetHeight}
+  function resize(next: number | Fit) {
+    const view = viewer.current
+    if (!view?.pagesCount) return
     if (popup) edit()
-    setZoom(value)
+    zoomAt(view, next)
   }
-  useLayoutEffect(() => {
-    const el = stage.current, pin = anchor.current
-    if (!el || !pin) return
-    const sheet = el.children[pin.page - 1] as HTMLElement
-    el.scrollTop = sheet.offsetTop + pin.fraction * sheet.offsetHeight - el.clientHeight / 2
-    anchor.current = undefined
-    remember(pin.page)
-  }, [zoom])
-  useEffect(() => {
-    if (!fit || !stage.current) return
-    const el = stage.current, sheet = el.children[page - 1] as HTMLElement
-    const observer = new ResizeObserver(() => {
-      if (sheet.offsetWidth) resize((el.clientWidth - 48) * zoom / sheet.offsetWidth, true)
-    })
-    observer.observe(el)
-    observer.observe(sheet)
-    return () => observer.disconnect()
-  }, [fit, page, zoom])
 
   async function translate(mark: Mark) {
     if (unavailable || pack === 'checking') return
@@ -240,35 +297,64 @@ function DocumentView({paper, hit, pdf, initial, size, notify, onSave, onBack}: 
     finally { if (token === request.current) setTranslating(false) }
   }
   function edit() { setPopup(undefined); setSidebar('edit') }
-  function select(event: MouseEvent, selectedPage: number, area: HTMLElement) {
-    if (region !== undefined) return
+  function select(event: MouseEvent) {
+    if (region !== undefined || event.button !== 0) return
     const selection = window.getSelection()
-    if (!selection?.rangeCount || event.button !== 0) return
-    const frame = area.getBoundingClientRect(), range = selection.getRangeAt(0)
-    if (!area.contains(range.commonAncestorContainer)) return
-    const text = selection.toString().trim().replace(/([a-z])-\n(?=[a-z])/gi, '$1').replace(/(?<!\n)\n(?!\n)/g, ' ')
-    if (!text) return
-    const boxes: Box[] = []
-    for (const rect of range.getClientRects()) {
-      const x = Math.max(0, rect.left - frame.left), y = Math.max(0, rect.top - frame.top)
-      const w = Math.min(frame.width, rect.right - frame.left) - x, h = Math.min(frame.height, rect.bottom - frame.top) - y
-      if (w > .5 && h > .5) boxes.push([x / frame.width, y / frame.height, w / frame.width, h / frame.height])
+    if (!selection?.rangeCount || selection.isCollapsed) return
+    const range = selection.getRangeAt(0)
+    if (!stage.current?.contains(range.commonAncestorContainer)) return
+    const pieces: Piece[] = []
+    let top = Infinity, bottom = -Infinity
+    for (const layer of stage.current.querySelectorAll<HTMLElement>('.textLayer:not([hidden]), .rd-ocr')) {
+      if (!range.intersectsNode(layer)) continue
+      const sheet = layer.closest<HTMLElement>('.page')!, frame = sheet.getBoundingClientRect()
+      const page = Number(sheet.dataset.pageNumber)
+      const part = range.cloneRange()
+      if (!layer.contains(part.startContainer)) part.setStart(layer, 0)
+      if (!layer.contains(part.endContainer)) part.setEnd(layer, layer.childNodes.length)
+      const fragment = part.cloneContents()
+      fragment.querySelectorAll('br').forEach(br => br.replaceWith('\n'))
+      const text = fragment.textContent.trim().replace(/([a-z])-\n(?=[a-z])/gi, '$1').replace(/(?<!\n)\n(?!\n)/g, ' ')
+      if (!text) continue
+      const boxes: Box[] = []
+      // Only text nodes contribute rectangles. The viewer's end-of-page sentinel can span the entire page.
+      const walker = document.createTreeWalker(layer, NodeFilter.SHOW_TEXT)
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (!part.intersectsNode(node) || !node.textContent?.trim()) continue
+        const run = part.cloneRange()
+        if (part.startContainer !== node) run.setStart(node, 0)
+        if (part.endContainer !== node) run.setEnd(node, node.textContent.length)
+        for (const rect of run.getClientRects()) {
+          const x = Math.max(0, rect.left - frame.left), y = Math.max(0, rect.top - frame.top)
+          const w = Math.min(frame.width, rect.right - frame.left) - x, h = Math.min(frame.height, rect.bottom - frame.top) - y
+          if (w <= .5 || h <= .5) continue
+          boxes.push([x / frame.width, y / frame.height, w / frame.width, h / frame.height])
+          top = Math.min(top, rect.top); bottom = Math.max(bottom, rect.bottom)
+        }
+      }
+      if (!boxes.length) continue
+      const last = pieces.at(-1)
+      if (last?.page === page) {
+        last.text += '\n' + text
+        last.boxes.push(...boxes)
+      } else pieces.push({text, page, boxes})
     }
-    if (boxes.length) showSelection(text, selectedPage, boxes, range.getBoundingClientRect(), event.clientX)
+    if (pieces.length) showSelection(pieces, {top, bottom, x: event.clientX})
   }
-  function showSelection(text: string, selectedPage: number, boxes: Box[], rect?: DOMRect, x = 0) {
-    const piece = {text, page: selectedPage, boxes}
-    const mark: Mark = previous ? {...previous, segments: [...previous.segments ?? [], piece]} : {...piece, id: crypto.getRandomValues(new Uint32Array(4)).join('-'), hash, translation: '', note: ''}
+  function showSelection(pieces: Piece[], rect?: {top: number; bottom: number; x: number}) {
+    const [first, ...segments] = pieces
+    const mark: Mark = previous ? {...previous, segments: [...previous.segments ?? [], ...pieces]}
+      : {...first, ...(segments.length ? {segments} : {}), id: crypto.getRandomValues(new Uint32Array(4)).join('-'), hash, translation: '', note: ''}
     if (translating) void call('cancelTranslation').catch(report)
-    request.current++; setPage(selectedPage); setDraft(mark); setFailure(''); setTranslating(false); setPrevious(undefined)
-    const unordered = boxes.some((b, i) => i > 0 && b[1] + .04 < boxes[i - 1][1])
-    if (!rect || unordered || (rect.bottom > innerHeight - 195 && rect.top <= 240)) edit()
+    request.current++; setDraft(mark); setFailure(''); setTranslating(false); setPrevious(undefined)
+    const bar = stage.current?.getBoundingClientRect().top ?? 62
+    if (!rect || (rect.bottom > innerHeight - 200 && rect.top < bar + 200)) edit()
     else {
-      const left = Math.max(10, Math.min(innerWidth - 344, x - 165))
-      setPopup(innerHeight - rect.bottom < 195 ? {left, bottom: innerHeight - rect.top + 9} : {left, top: Math.max(60, rect.bottom + 9)})
+      const left = Math.max(10, Math.min(innerWidth - 344, rect.x - 165))
+      setPopup(innerHeight - rect.bottom < 200 ? {left, bottom: innerHeight - rect.top + 9} : {left, top: rect.bottom + 9})
     }
     if (rect) setFocus(undefined)
-    if (automatic && !unordered && (!isWindows || pack === 'available')) void translate(mark)
+    if (automatic && (!isWindows || pack === 'available')) void translate(mark)
   }
   function selectRegion(selectedPage: number, box: Box) {
     const token = ++request.current
@@ -281,7 +367,7 @@ function DocumentView({paper, hit, pdf, initial, size, notify, onSave, onBack}: 
       const text = blocks.map(b => b.text).join(' ').trim()
       if (!text) throw new Error('框内未识别到文字')
       setRegion(undefined); setRegionPending(false)
-      showSelection(text, selectedPage, blocks.map(b => b.box))
+      showSelection([{text, page: selectedPage, boxes: blocks.map(b => b.box)}])
     }).catch(e => { if (token === request.current) { dismiss(); report(e) } })
   }
   async function save(mark: Mark, remove = false) {
@@ -332,27 +418,30 @@ function DocumentView({paper, hit, pdf, initial, size, notify, onSave, onBack}: 
     const next = (hitIndex + step + hits.length) % hits.length
     setHitIndex(next); openHit(hits[next])
   }
-  async function openDestination(dest: unknown) {
-    try {
-      const value = typeof dest === 'string' ? await pdf.getDestination(dest) : dest
-      const ref = Array.isArray(value) ? value[0] : undefined
-      const index = typeof ref === 'number' ? ref : ref ? await pdf.getPageIndex(ref) : -1
-      if (index >= 0) jump(index + 1, undefined, true)
-    } catch (e) { report(e) }
+  function openDestination(dest: unknown) {
+    if (typeof dest === 'string' || Array.isArray(dest)) void viewer.current?.linkService.goToDestination(dest).catch(report)
   }
   useEffect(() => {
     function key(e: KeyboardEvent) {
-      const command=isWindows?e.ctrlKey:e.metaKey
+      if (e.defaultPrevented || e.isComposing || document.querySelector('dialog[open], [role="dialog"][aria-modal="true"], [role=menu]:not([aria-hidden=true])')) return
+      const command = e.ctrlKey || e.metaKey
       if (command && e.key.toLowerCase() === 'f') {
         e.preventDefault(); showFind(); return
       }
       if (findOpen && e.key === 'Escape') { closeFind(); return }
       if (findOpen && command && e.key.toLowerCase() === 'g') { e.preventDefault(); nextHit(e.shiftKey ? -1 : 1); return }
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return
       if (e.key === 'Escape') { dismiss(); setSidebar(undefined); setFindOpen(false) }
       else if (draft && command && e.key === 'Enter') { e.preventDefault(); void translate(draft) }
-      else if (e.key === 'ArrowRight' || e.key === 'PageDown') { e.preventDefault(); jump(page + 1, undefined, true) }
-      else if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); jump(page - 1, undefined, true) }
+      else if (command && ['=', '+', '-', '0'].includes(e.key)) {
+        e.preventDefault(); resize(e.key === '0' ? 100 : zoom + (e.key === '-' ? -10 : 10))
+      } else if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); goBack() }
+      else if (e.key === 'PageDown' || e.key === 'PageUp') {
+        e.preventDefault()
+        const el = stage.current!
+        el.scrollBy({top: el.clientHeight * 0.9 * (e.key === 'PageDown' ? 1 : -1)})
+      } else if (e.key === 'ArrowRight') { e.preventDefault(); jump(page + 1, undefined, true) }
+      else if (e.key === 'ArrowLeft') { e.preventDefault(); jump(page - 1, undefined, true) }
     }
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
@@ -386,51 +475,45 @@ function DocumentView({paper, hit, pdf, initial, size, notify, onSave, onBack}: 
     if (!m.boxes.length) notify('位置待核，已定位到整页')
     jump(m.page, m.boxes[0], true); setDraft(m); edit()
   }
-  const updateIndex = useCallback((n: number, value?: Index) => {
-    setIndexes(current => {
-      if (current[n] === value) return current
-      const next = {...current}
-      if (value) next[n] = value
-      else delete next[n]
-      return next
-    })
-  }, [])
-  function trackPage() {
-    if (popup) edit()
-    cancelAnimationFrame(scrollFrame.current)
-    scrollFrame.current = requestAnimationFrame(() => {
-      const el = stage.current
-      if (!el) return
-      const middle = el.scrollTop + el.clientHeight / 2
-      let low = 0, high = el.children.length - 1
-      while (low < high) {
-        const mid = (low + high) >> 1, sheet = el.children[mid] as HTMLElement
-        if (sheet.offsetTop + sheet.offsetHeight < middle) low = mid + 1
-        else high = mid
-      }
-      const next = low + 1
-      if (validPage(next) && next !== page) setPage(next)
-      remember(next)
-    })
-  }
+  useEffect(() => {
+    let closed = false, timer = 0
+    // Both hosts give priority to the most recent pending page request.
+    async function read(pages: number[]) {
+      const results = await Promise.all(pages.map(async n => {
+        try { return await call<Index>('page', {id, page: n}) }
+        catch (e) { return {ocr: false, blocks: [], error: errorText(e)} as Index }
+      }))
+      if (closed) return
+      setIndexes(current => Object.fromEntries(sheets.map(({page}) => [page, results[pages.indexOf(page)] ?? current[page]])))
+      const pending = pages.filter((_, i) => results[i].pending && !results[i].error)
+      if (pending.length) timer = window.setTimeout(() => void read(pending), 1200)
+    }
+    const visible = sheets.map(sheet => sheet.page)
+    if (visible.length) void read(visible.sort((a, b) => Number(a === page) - Number(b === page)))
+    return () => { closed = true; clearTimeout(timer) }
+  }, [id, page, sheets, reload])
   const highlights = useMemo(() => {
     const byPage: Record<number, Box[]> = {}
     for (const part of marks.filter(valid).flatMap(parts)) (byPage[part.page] ??= []).push(...part.boxes)
     return byPage
   }, [marks, hash])
-  return <div className="reader">
+  return <div className="reader" data-editing={!!draft || saving || translating || sidebar === 'edit' || sidebar === 'ocr'}>
     <header className="rd-bar">
       <div className="rd-row"><Button aria-label="返回文献库" title="返回文献库" icon={<span className="rd-back"><Icon name="arrow"/></span>} onClick={onBack}/><strong title={paper.title}>{paper.title}</strong></div>
       <Glass className="rd-row rd-pages">
+        <button title="返回上一处" aria-label="返回上一处" disabled={!canReturn} onClick={goBack}><Icon name="restore" size={16}/></button><i/>
         <button disabled={page <= 1} title="上一页" aria-label="上一页" onClick={() => jump(page - 1, undefined, true)}><span className="rd-back"><Icon name="arrow"/></span></button>
         <input key={page} aria-label="页码" inputMode="numeric" defaultValue={page} onFocus={e => e.target.select()}
           onBlur={e => { const n = Number(e.target.value); e.target.value = String(page); if (n !== page) jump(n, undefined, true) }}
           onKeyDown={e => { if (e.key === 'Escape') e.currentTarget.value = String(page); if (e.key === 'Enter' || e.key === 'Escape') e.currentTarget.blur() }}/>
         <span>/ {pdf.numPages}</span>
         <button disabled={page >= pdf.numPages} title="下一页" aria-label="下一页" onClick={() => jump(page + 1, undefined, true)}><Icon name="arrow"/></button><i/>
-        <button title="缩小" aria-label="缩小" disabled={zoom <= 40} onClick={() => resize(zoom - 10)}><Icon name="minus"/></button>
-        <button title={fit ? '恢复 100%' : '适合宽度'} aria-pressed={fit} onClick={() => fit ? resize(100) : setFit(true)}>{fit ? '适宽' : zoom + '%'}</button>
-        <button title="放大" aria-label="放大" disabled={zoom >= 250} onClick={() => resize(zoom + 10)}><Icon name="plus"/></button>
+        <button title="缩小" aria-label="缩小" disabled={zoom <= 10} onClick={() => resize(zoom - 10)}><Icon name="minus"/></button>
+        <Select size="sm" aria-label="缩放比例" value={String(zoom)} onValueChange={value => resize(Number(value))}
+          items={[...new Set([75, 100, 125, 150, 200, zoom])].sort((a, b) => a - b).map(n => ({value: String(n), label: n + '%'}))}/>
+        <button title="放大" aria-label="放大" disabled={zoom >= 800} onClick={() => resize(zoom + 10)}><Icon name="plus"/></button><i/>
+        <button title="适合宽度" aria-pressed={fit === 'page-width'} onClick={() => resize('page-width')}>适宽</button>
+        <button title="适合整页" aria-pressed={fit === 'page-fit'} onClick={() => resize('page-fit')}>整页</button>
       </Glass>
       <div className="rd-row rd-tools">
         {currentIndex?.pending && !currentIndex.error && <Spinner aria-label="识别中" size="sm"/>}
@@ -459,14 +542,13 @@ function DocumentView({paper, hit, pdf, initial, size, notify, onSave, onBack}: 
       <button type="button" aria-label="关闭查找" onClick={closeFind}><Icon name="close" size={15}/></button>
     </form>}
     <div className="rd-body">
-      <div className="rd-stage" ref={stage} onScroll={trackPage} onMouseDown={() => { if (popup || sidebar === 'edit') dismiss() }}>
-        {Array.from({length: pdf.numPages}, (_, i) => {
-          const n = i + 1
-          return <PageView key={n} pdf={pdf} id={id} page={n} zoom={zoom} stage={stage} index={indexes[n]} reload={reload}
-            initialSize={size} highlights={highlights[n] ?? []} focus={focus?.page === n ? focus.box : undefined} region={region === n}
-            onIndex={updateIndex} onError={report} onSelect={select} onRegion={selectRegion}
-            onReady={() => { if (n === (target?.page ?? initial.page)) restorePosition() }} onDestination={openDestination}/>
-        })}
+      <div className="rd-viewport" onMouseUp={select} onMouseDown={() => { if (popup || sidebar === 'edit') dismiss() }}>
+        <div className="rd-stage" ref={stage} onScroll={() => { if (popup) edit() }}>
+          <div className="pdfViewer"/>
+        </div>
+        {sheets.map(({page: n, wrapper}) => createPortal(
+          <PageOverlay index={indexes[n]} highlights={highlights[n] ?? []} focus={focus?.page === n ? focus.box : undefined}
+            region={region === n} onRegion={box => selectRegion(n, box)}/>, wrapper, n))}
       </div>
       {regionPending && <div className="rd-float" role="status">识别中…</div>}
       {previous && <div className="rd-float">继续选择本页文字 <button onClick={dismiss}>取消</button></div>}
@@ -517,72 +599,83 @@ function Outline({nodes, open}: {nodes: OutlineItem[]; open: (dest: unknown) => 
   </div>)}</div>
 }
 
-function PageView({pdf, id, page, zoom, stage, index, reload, highlights, focus, region, initialSize,
-  onIndex, onError, onSelect, onRegion, onReady, onDestination}: {
-  pdf: PDFDocumentProxy; id: string; page: number; zoom: number; stage: React.RefObject<HTMLDivElement | null>
-  index?: Index; initialSize: Size; reload: number; highlights: Box[]; focus?: Box; region: boolean
-  onIndex: (page: number, index?: Index) => void; onError: (error: unknown) => void
-  onSelect: (event: MouseEvent, page: number, area: HTMLElement) => void
-  onRegion: (page: number, box: Box) => void; onReady: () => void; onDestination: (dest: unknown) => void
+// Keep the same point in the rotated page under the pointer, even when a centered page starts overflowing.
+function zoomAt(view: PDFViewer, next: number | Fit, clientX?: number, clientY?: number) {
+  if (!view.pagesCount) return
+  const el = view.container, rect = el.getBoundingClientRect()
+  const x = clientX ?? rect.left + el.clientWidth / 2, y = clientY ?? rect.top + el.clientHeight / 2
+  const sheet: HTMLElement = document.elementFromPoint(x, y)?.closest('.page') ?? view.getPageView(view.currentPageNumber - 1).div
+  const before = sheet.getBoundingClientRect()
+  if (typeof next === 'number') {
+    view.updateScale({scaleFactor: clampZoom(next) / (view.currentScale * 100), drawingDelay: 120, origin: [x, y]})
+  } else view.currentScaleValue = next
+  const after = sheet.getBoundingClientRect()
+  if (next === 'page-fit') el.scrollTo(0, sheet.offsetTop - Math.max(0, (el.clientHeight - after.height) / 2))
+  else el.scrollBy(after.left + (x - before.left) * after.width / before.width - x,
+    after.top + (y - before.top) * after.height / before.height - y)
+  view.update()
+}
+
+function bindZoom(view: PDFViewer, signal: AbortSignal) {
+  const el = view.container, options = {signal, passive: false}
+  const observer = new ResizeObserver(() => {
+    if (!view.pagesCount) return
+    const mode = view.currentScaleValue
+    if (mode === 'page-width' || mode === 'page-fit') zoomAt(view, mode)
+    else view.update()
+  })
+  observer.observe(el)
+  signal.addEventListener('abort', () => observer.disconnect(), {once: true})
+  function watchResolution() {
+    matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener('change', () => {
+      view.refresh()
+      watchResolution()
+    }, {once: true, signal})
+  }
+  watchResolution()
+  let wheelZoom = 0, lastWheel = -Infinity
+  el.addEventListener('wheel', e => {
+    if (!e.ctrlKey && !e.metaKey) return
+    e.preventDefault()
+    const delta = e.deltaY * (e.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : 1)
+    if (e.timeStamp - lastWheel > 160) wheelZoom = view.currentScale * 100
+    lastWheel = e.timeStamp
+    wheelZoom = Math.min(800, Math.max(10, wheelZoom * Math.exp(-delta / 300)))
+    zoomAt(view, wheelZoom, e.clientX, e.clientY)
+  }, options)
+  // WebKit trackpads emit gesture events. Touch screens provide the two contact points directly.
+  let base = 0, touchBase = 0
+  function gesture(event: Event) {
+    const e = event as Event & {scale: number; clientX: number; clientY: number}
+    e.preventDefault()
+    if (e.type === 'gesturestart') base = view.currentScale * 100
+    else zoomAt(view, base * e.scale, e.clientX, e.clientY)
+  }
+  el.addEventListener('gesturestart', gesture, options)
+  el.addEventListener('gesturechange', gesture, options)
+  function pinch(e: TouchEvent) {
+    if (e.touches.length !== 2) return
+    e.preventDefault()
+    const [a, b] = e.touches, distance = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)
+    if (e.type === 'touchstart') touchBase = view.currentScale * 100 / Math.max(1, distance)
+    else zoomAt(view, touchBase * distance, (a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2)
+  }
+  el.addEventListener('touchstart', pinch, options)
+  el.addEventListener('touchmove', pinch, options)
+}
+
+function locate(view: PDFViewer, n: number, box?: Box, smooth = false) {
+  const el = view.container, sheet = view.getPageView(n - 1).div
+  const left = box ? sheet.offsetLeft + (box[0] + box[2] / 2) * sheet.clientWidth - el.clientWidth / 2 : el.scrollLeft
+  const top = box ? sheet.offsetTop + (box[1] + box[3] / 2) * sheet.clientHeight - el.clientHeight / 2 : sheet.offsetTop - 10
+  el.scrollTo({left, top, behavior: smooth ? 'smooth' : 'auto'})
+}
+
+function PageOverlay({index, highlights, focus, region, onRegion}: {
+  index?: Index; highlights: Box[]; focus?: Box; region: boolean; onRegion: (box: Box) => void
 }) {
-  const [visible, setVisible] = useState(false), [size, setSize] = useState(initialSize), [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
   const [rectangle, setRectangle] = useState<Box>()
-  const [links, setLinks] = useState<{box: Box; url?: string; dest?: unknown}[]>([])
   const start = useRef<[number, number]>([0, 0])
-  const sheet = useRef<HTMLDivElement>(null), layer = useRef<HTMLDivElement>(null), canvas = useRef<HTMLCanvasElement>(null)
-  useEffect(() => {
-    const el = sheet.current, root = stage.current
-    if (!el || !root) return
-    const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting), {root, rootMargin: '240px 0px'})
-    observer.observe(el)
-    return () => observer.disconnect()
-  }, [stage])
-  useLayoutEffect(() => {
-    if (!visible) return
-    const holder = sheet.current!, text = layer.current!, bitmap = canvas.current!
-    let closed = false, render: RenderTask | undefined, words: TextLayer | undefined, current: PDFPageProxy | undefined
-    setBusy(true); setError('')
-    async function draw() {
-      current = await pdf.getPage(page)
-      if (closed) return
-      const viewport = current.getViewport({scale: zoom / 75}), {width, height} = viewport
-      const base = current.getViewport({scale: 1})
-      setSize({width: base.width, height: base.height})
-      const pixelRatio = Math.min(devicePixelRatio, Math.sqrt(12_000_000 / (width * height)), 8192 / Math.max(width, height))
-      holder.style.setProperty('--total-scale-factor', String(viewport.scale * viewport.userUnit))
-      bitmap.width = Math.ceil(width * pixelRatio); bitmap.height = Math.ceil(height * pixelRatio)
-      render = current.render({canvas: bitmap, viewport, transform: [pixelRatio, 0, 0, pixelRatio, 0, 0]})
-      words = new TextLayer({container: text, textContentSource: current.streamTextContent(), viewport})
-      words.render().catch(e => { if (!closed) onError(e) })
-      const [annotations] = await Promise.all([current.getAnnotations({intent: 'display'}), render.promise])
-      if (!closed) setLinks(annotations.flatMap(annotation => {
-        if (annotation.subtype !== 'Link' || !annotation.rect) return []
-        const converted = viewport.convertToViewportRectangle(annotation.rect)
-        const x = Math.min(converted[0], converted[2]), y = Math.min(converted[1], converted[3])
-        const url = typeof annotation.url === 'string' && /^https?:\/\//i.test(annotation.url) ? annotation.url : undefined
-        if (!url && !annotation.dest) return []
-        return [{box: [x / width, y / height, Math.abs(converted[2] - converted[0]) / width, Math.abs(converted[3] - converted[1]) / height] as Box, url, dest: annotation.dest}]
-      }))
-      if (!closed) { setBusy(false); onReady() }
-    }
-    draw().catch(e => { if (!closed) { setError(errorText(e)); setBusy(false) } })
-    return () => { closed = true; render?.cancel(); words?.cancel(); current?.cleanup(); text.replaceChildren(); bitmap.width = bitmap.height = 0 }
-  }, [visible, page, zoom, pdf])
-  useEffect(() => {
-    if (!visible) return
-    let closed = false, timer = 0
-    async function read() {
-      try {
-        const data = await call<Index>('page', {id, page})
-        if (closed) return
-        onIndex(page, data)
-        if (data.pending && !data.error) timer = window.setTimeout(read, 1200)
-      } catch (e) { if (!closed) onIndex(page, {ocr: false, blocks: [], error: errorText(e)}) }
-    }
-    void read()
-    return () => { closed = true; clearTimeout(timer); onIndex(page) }
-  }, [id, page, visible, reload, onIndex])
   function drag(e: PointerEvent<HTMLDivElement>) {
     const el = e.currentTarget, rect = el.getBoundingClientRect()
     const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)), y = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height))
@@ -591,13 +684,11 @@ function PageView({pdf, id, page, zoom, stage, index, reload, highlights, focus,
     const [a, b] = start.current, box: Box = [Math.min(a, x), Math.min(b, y), Math.abs(a - x), Math.abs(b - y)]
     if (e.type !== 'pointerup') { setRectangle(box); return }
     setRectangle(undefined)
-    if (box[2] * rect.width >= 4 && box[3] * rect.height >= 4) onRegion(page, box)
+    if (box[2] * rect.width >= 4 && box[3] * rect.height >= 4) onRegion(box)
   }
-  return <div className="rd-sheet" data-page={page} ref={sheet} style={{width: size.width * zoom / 75, height: size.height * zoom / 75}} onMouseUp={e => onSelect(e, page, e.currentTarget)}>
-    <canvas ref={canvas} aria-label={'原文第 ' + page + ' 页'}/>
+  return <>
     {highlights.map((box, i) => <i className="rd-mark" key={i} style={bounds(box)}/>)}{focus && <i className="rd-mark rd-focus" style={bounds(focus)}/>}
-    <div ref={layer} className="rd-text" />
-    {visible && index?.ocr && <div className="rd-ocr">{index.blocks.filter(b => b.ocr !== false).flatMap(b => {
+    {index?.ocr && <div className="rd-ocr">{index.blocks.filter(b => b.ocr !== false).flatMap(b => {
       const words = b.words
       if (!b.corrected && words?.length && words.map(w => w.text).join(' ') === b.text)
         return words.map((word, i) => ({...word, text: word.text + (i < words.length - 1 ? ' ' : '\n'), unsure: uncertain(b)}))
@@ -607,13 +698,8 @@ function PageView({pdf, id, page, zoom, stage, index, reload, highlights, focus,
       el.style.fontSize = el.offsetHeight + 'px'; const run = el.firstElementChild as HTMLElement
       run.style.transform = 'scaleX(' + el.offsetWidth / Math.max(1, run.offsetWidth) + ')'
     }}><span>{b.text.trimEnd()}</span>{b.text.slice(b.text.trimEnd().length)}</span>)}</div>}
-    <div className="rd-links">{links.map((link, i) => link.url
-      ? !isPreview && <a key={i} style={bounds(link.box)} href={link.url} target="_blank" rel="noreferrer" aria-label="打开论文链接"/>
-      : <button key={i} style={bounds(link.box)} onClick={() => onDestination(link.dest)} aria-label="跳转到文内链接"/>)}</div>
     {region && <div className="rd-region" onPointerDown={drag} onPointerMove={drag} onPointerUp={drag} onPointerCancel={() => setRectangle(undefined)}>
       {rectangle && <i style={bounds(rectangle)}/>}
     </div>}
-    {busy && <div className="rd-page-status">载入第 {page} 页…</div>}{error && <div className="rd-page-status" role="alert">第 {page} 页载入失败</div>}
-    <small className="rd-page-number">{page}</small>
-  </div>
+  </>
 }

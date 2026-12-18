@@ -66,5 +66,29 @@ fn authorize_and_find_unindexed_second_page_without_a_window() -> anyhow::Result
             .request(&json!({"op":"read","id":id,"page":2}))
             .is_err()
     );
+    let undo = json!({"op":"undo","operationID":"import-1"});
+    let mut scope = json!({"op":"authorize","project":"Review","permissions":["import"],"ids":[],"sources":[source]});
+    agent.request(&scope)?;
+    assert!(
+        agent
+            .request(&undo)
+            .unwrap_err()
+            .to_string()
+            .contains("已收录")
+    );
+    scope["ids"] = json!([id]);
+    agent.request(&scope)?;
+    assert_eq!(agent.request(&undo)?["items"][0]["status"], "undone");
+    assert_eq!(store.paper(id.as_str().unwrap())?["trashed"], true);
+    let response: String = store.db.query_row(
+        "SELECT response FROM agent_operations WHERE operation_id='import-1'",
+        [],
+        |r| r.get(0),
+    )?;
+    let saved: serde_json::Value = serde_json::from_str(&response)?;
+    assert_eq!(
+        saved["reversed"][source.to_str().unwrap()]["client"],
+        "Headless"
+    );
     Ok(())
 }
