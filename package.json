@@ -1,7 +1,7 @@
 {
   "name": "refshelf",
   "private": true,
-  "version": "1.2.0",
+  "version": "1.2.1",
   "type": "module",
   "scripts": {
     "build": "tsc --noEmit && vite build && bash scripts/build.sh",
@@ -12,7 +12,7 @@
     "check": "bash scripts/check.sh",
     "check:bib": "bash scripts/check.sh bib && cargo test --locked --manifest-path windows/rust/Cargo.toml --test bib",
     "check:word": "node scripts/word-styles-check.mjs && node scripts/word-check.mjs",
-    "check:windows": "cargo test --locked --manifest-path windows/rust/Cargo.toml && node scripts/windows-transport-check.mjs && node scripts/windows-reference-bridge-check.mjs && node scripts/windows-lookup-check.mjs",
+    "check:windows": "cargo test --locked --manifest-path windows/rust/Cargo.toml && node scripts/windows-transport-check.mjs && node scripts/windows-reference-bridge-check.mjs && node scripts/windows-lookup-check.mjs && node scripts/reader-zoom-check.mjs && node scripts/windows-translation-check.mjs",
     "release:windows": "tsc --noEmit && vite build && node scripts/windows-release.mjs"
   },
   "dependencies": {

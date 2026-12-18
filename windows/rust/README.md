@@ -29,7 +29,11 @@ CLI 将参数换成 `--cli` 并启动同目录的 `refshelf-agent.exe`。MCP 使
 
 ## 离线功能
 
-PDFium 提取正文和书签。Tesseract 随包提供英语与简中识别数据。阅读器优先使用可用的本机 Translator。可选的 [Argos](https://argos-translate.readthedocs.io/en/latest/source/examples.html) 适配器使用 `%LOCALAPPDATA%\RefShelf\Translation\Scripts\python.exe` 下的虚拟环境。需要该环境预先安装 argostranslate 和英译中文模型。适配器只允许本机 OpenNMT，模型与 Python 不随包提供。两者均缺失时，仍可复制、标注和记笔记。应用不会将选区发给在线翻译服务。
+PDFium 提取正文和书签。Tesseract 随包提供英语与简中识别数据。
+
+v1.2.1 选中英文后按 Ctrl+Enter。阅读器优先使用已就绪的本机 Translator 或本地译包。缺包时点击「下载离线包」并确认，首次准备约需下载 107 MB，无须预装 Python。可以取消，准备好后可断网使用。仅翻译选区，原文不外发。
+
+便携运行时和 [Argos 英中模型](https://github.com/argosopentech/argospm-index/blob/main/index.json) 保存在 `%LOCALAPPDATA%\RefShelf\Translation\en-zh-1.9`，与文献库分开。[安装脚本](../install-translation.ps1) 固定版本和 SHA-256，逐项校验后解压，试译成功才启用。原有 `Translation\Scripts\python.exe` 虚拟环境仍可配合手动安装的 Argos 和英中模型使用。临时副本不能安装译包。
 
 ## 构建
 
@@ -52,4 +56,4 @@ export AR_x86_64_pc_windows_gnu=llvm-ar
 npm run release:windows
 ```
 
-脚本校验 WebView2 Loader、PDFium、OCR DLL 和模型摘要，输出到 `build/release/v1.2.0-windows-native/`。旧安装包单独保留。调试测试可设置 `REFSHELF_ENGINE_DIR` 指向当前平台的 PDFium 目录，运行 `cargo test --manifest-path windows/rust/Cargo.toml --test headless -- --ignored`。授权使用测试回调，正式程序仅调用系统审批窗。Windows 真机验证已暂缓。
+脚本校验 WebView2 Loader、PDFium、OCR DLL 和模型摘要，输出到 `build/release/v1.2.1-windows-native/`。旧安装包单独保留。调试测试可设置 `REFSHELF_ENGINE_DIR` 指向当前平台的 PDFium 目录，运行 `cargo test --manifest-path windows/rust/Cargo.toml --test headless -- --ignored`。授权使用测试回调，正式程序仅调用系统审批窗。v1.2.1 的原生滚轮、离线包安装及断网重启划译仍待 Windows 实机复测。

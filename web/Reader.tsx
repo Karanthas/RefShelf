@@ -142,10 +142,11 @@ function DocumentView({paper, hit, pdf, initial, initialSheet, notify, onSave, o
   useEffect(() => {
     if (isWindows) void call<string>('translationStatus').then(setPack).catch(() => setPack('unavailable'))
   }, [])
-  const unavailable = pack === 'unavailable'
-  const packLabel = ({
-    checking: '检测中', timeout: '重试划译', unavailable: '划译不可用',
-    downloadable: '下载语言包', downloading: '下载中', available: '离线翻译',
+  const needsPack = pack === 'unavailable' || pack === 'timeout'
+  const blocked = pack === 'checking' || (isPreview && needsPack)
+  const canAuto = !isWindows || pack === 'available'
+  const packLabel = needsPack ? (isPreview ? '缺少离线包' : '下载离线包') : ({
+    checking: '检测中', downloadable: '下载语言包', downloading: '下载中', available: '离线翻译',
   } as Record<string, string>)[pack] ?? '翻译'
   const [saving, setSaving] = useState(false)
   const [translating, setTranslating] = useState(false)
@@ -283,17 +284,29 @@ function DocumentView({paper, hit, pdf, initial, initialSheet, notify, onSave, o
     zoomAt(view, next)
   }
 
-  async function translate(mark: Mark) {
-    if (unavailable || pack === 'checking') return
+  async function translate(mark: Mark, auto = false) {
+    if (blocked || (auto ? !canAuto : translating)) return
     const token = ++request.current
     setFailure(''); setTranslating(true)
     try {
-      const translation = await call<string>('translate', {text: source(mark)})
+      if (needsPack) {
+        const installed = await call<boolean>('installLocalTranslation')
+        if (!installed || token !== request.current) return
+        setPack('available')
+      }
+      const translation = await call<string>('translate', {text: source(mark), ...(isWindows && {automatic: auto})})
       if (token !== request.current) return
       if (isWindows) setPack('available')
       setDraft(m => m && {...m, translation})
       if (translation.length > 110) edit()
-    } catch (e) { if (token === request.current) setFailure(errorText(e)) }
+    } catch (e) {
+      if (token !== request.current) return
+      setFailure(errorText(e))
+      if (isWindows && !needsPack) {
+        const status = await call<string>('translationStatus').catch(() => 'unavailable')
+        if (token === request.current) setPack(status)
+      }
+    }
     finally { if (token === request.current) setTranslating(false) }
   }
   function edit() { setPopup(undefined); setSidebar('edit') }
@@ -354,7 +367,7 @@ function DocumentView({paper, hit, pdf, initial, initialSheet, notify, onSave, o
       setPopup(innerHeight - rect.bottom < 200 ? {left, bottom: innerHeight - rect.top + 9} : {left, top: rect.bottom + 9})
     }
     if (rect) setFocus(undefined)
-    if (automatic && (!isWindows || pack === 'available')) void translate(mark)
+    if (automatic) void translate(mark, true)
   }
   function selectRegion(selectedPage: number, box: Box) {
     const token = ++request.current
@@ -451,7 +464,12 @@ function DocumentView({paper, hit, pdf, initial, initialSheet, notify, onSave, o
   const existing = marks.some(m => m.id === draft?.id)
   const actions = draft && <>
     <div className="rd-row">
-      <Button size="sm" variant="filled" disabled={unavailable || pack==='checking'} title={pack==='timeout'?'语言包检测超时':isWindows?'英译简中 Ctrl+Enter':'英译简中 ⌘↩'} loading={translating} onClick={() => translate(draft)}>{failure ? '重试' : packLabel}</Button>
+      {needsPack && translating
+        ? <Button size="sm" onClick={() => {
+            request.current++; setTranslating(false); void call('cancelTranslation').catch(report)
+          }}>取消下载</Button>
+        : <Button size="sm" variant="filled" disabled={blocked} title={isWindows ? '英译简中 Ctrl+Enter' : '英译简中 ⌘↩'}
+            loading={translating} onClick={() => translate(draft)}>{failure && !needsPack ? '重试' : packLabel}</Button>}
       <button title="复制原文" aria-label="复制原文" onClick={() => copyText(source(draft))}><Icon name="copy" size={16}/></button>
       <button title="复制原文回链" aria-label="复制原文回链" onClick={() => copyText(sourceLink(paper, draft))}><Icon name="link" size={15}/></button>
       {popup && <>
@@ -529,9 +547,9 @@ function DocumentView({paper, hit, pdf, initial, initialSheet, notify, onSave, o
           {label:'框选识别', icon:<Icon name="scan"/>, pressed:region!==undefined, onSelect:()=>{dismiss(); if(region===undefined)setRegion(page)}},
           {label:'高亮与笔记', icon:<Icon name="note"/>, pressed:sidebar==='notes', onSelect:()=>panel('notes')},
         ]]}/>
-        {unavailable ? <span>划译不可用</span> : <label className="auto-translate" title={isWindows ? '选中即译 · '+packLabel : '选中即译'}>
-          <Icon name="translate"/><Switch aria-label="选中即译" disabled={isWindows && pack!=='available'} checked={automatic} onCheckedChange={setAutomatic}/>
-        </label>}
+        <label className="auto-translate" title={isWindows ? '选中即译 · '+packLabel : '选中即译'}>
+          <Icon name="translate"/><Switch aria-label="选中即译" disabled={!canAuto} checked={automatic && canAuto} onCheckedChange={setAutomatic}/>
+        </label>
       </div>
     </header>
     {findOpen && <form className="rd-find" onSubmit={e => { e.preventDefault(); if (hits.length) nextHit(1); else void find() }}>
@@ -600,20 +618,29 @@ function Outline({nodes, open}: {nodes: OutlineItem[]; open: (dest: unknown) => 
 }
 
 // Keep the same point in the rotated page under the pointer, even when a centered page starts overflowing.
-function zoomAt(view: PDFViewer, next: number | Fit, clientX?: number, clientY?: number) {
+function zoomAt(view: PDFViewer, next: number | Fit, clientX?: number, clientY?: number,
+  anchor?: {sheet: HTMLElement; u: number; v: number}) {
   if (!view.pagesCount) return
   const el = view.container, rect = el.getBoundingClientRect()
   const x = clientX ?? rect.left + el.clientWidth / 2, y = clientY ?? rect.top + el.clientHeight / 2
-  const sheet: HTMLElement = document.elementFromPoint(x, y)?.closest('.page') ?? view.getPageView(view.currentPageNumber - 1).div
+  const hit = document.elementFromPoint(x, y)?.closest<HTMLElement>('.page')
+  const sheet: HTMLElement = hit ?? view.getPageView(view.currentPageNumber - 1).div
   const before = sheet.getBoundingClientRect()
   if (typeof next === 'number') {
     view.updateScale({scaleFactor: clampZoom(next) / (view.currentScale * 100), drawingDelay: 120, origin: [x, y]})
   } else view.currentScaleValue = next
   const after = sheet.getBoundingClientRect()
+  if (![before.width, before.height, after.width, after.height].every(n => Number.isFinite(n) && n > 0)) {
+    view.update()
+    return
+  }
+  const {u, v} = hit && anchor?.sheet === sheet ? anchor :
+    {u: (x - before.left) / before.width, v: (y - before.top) / before.height}
+  const align = (r: DOMRect) => el.scrollBy(r.left + u * r.width - x, r.top + v * r.height - y)
   if (next === 'page-fit') el.scrollTo(0, sheet.offsetTop - Math.max(0, (el.clientHeight - after.height) / 2))
-  else el.scrollBy(after.left + (x - before.left) * after.width / before.width - x,
-    after.top + (y - before.top) * after.height / before.height - y)
+  else align(after)
   view.update()
+  if (hit) return {sheet, u, v, x, y, align, left: el.scrollLeft, top: el.scrollTop, scale: view.currentScale}
 }
 
 function bindZoom(view: PDFViewer, signal: AbortSignal) {
@@ -634,18 +661,32 @@ function bindZoom(view: PDFViewer, signal: AbortSignal) {
   }
   watchResolution()
   let wheelZoom = 0, lastWheel = -Infinity
+  let anchor: ReturnType<typeof zoomAt>
+  const unchanged = () => anchor && anchor.left === el.scrollLeft && anchor.top === el.scrollTop && anchor.scale === view.currentScale
+  // Canvas rounding can resize this page or shift its top when an earlier page paints.
+  view.eventBus.on('pagerendered', ({cssTransform}: {cssTransform: boolean}) => {
+    if (cssTransform || !anchor || !unchanged()) return
+    anchor.align(anchor.sheet.getBoundingClientRect())
+    anchor.left = el.scrollLeft
+    anchor.top = el.scrollTop
+  }, {signal})
   el.addEventListener('wheel', e => {
-    if (!e.ctrlKey && !e.metaKey) return
+    if (!e.ctrlKey && !e.metaKey) { anchor = undefined; return }
     e.preventDefault()
     const delta = e.deltaY * (e.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : 1)
-    if (e.timeStamp - lastWheel > 160) wheelZoom = view.currentScale * 100
+    // Compare with the scroll position after compensation, including any clamping by the browser.
+    if (!anchor || !unchanged() || e.timeStamp - lastWheel > 160 || anchor.x !== e.clientX || anchor.y !== e.clientY) {
+      wheelZoom = view.currentScale * 100
+      anchor = undefined
+    }
     lastWheel = e.timeStamp
     wheelZoom = Math.min(800, Math.max(10, wheelZoom * Math.exp(-delta / 300)))
-    zoomAt(view, wheelZoom, e.clientX, e.clientY)
+    anchor = zoomAt(view, wheelZoom, e.clientX, e.clientY, anchor)
   }, options)
   // WebKit trackpads emit gesture events. Touch screens provide the two contact points directly.
   let base = 0, touchBase = 0
   function gesture(event: Event) {
+    anchor = undefined
     const e = event as Event & {scale: number; clientX: number; clientY: number}
     e.preventDefault()
     if (e.type === 'gesturestart') base = view.currentScale * 100
@@ -654,6 +695,7 @@ function bindZoom(view: PDFViewer, signal: AbortSignal) {
   el.addEventListener('gesturestart', gesture, options)
   el.addEventListener('gesturechange', gesture, options)
   function pinch(e: TouchEvent) {
+    anchor = undefined
     if (e.touches.length !== 2) return
     e.preventDefault()
     const [a, b] = e.touches, distance = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)

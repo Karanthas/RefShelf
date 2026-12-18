@@ -46,63 +46,100 @@
     entry.resolve(data.value)
   })
 
-  let localPack
-  async function languagePack() {
-    const pack = await browserPack()
-    if (pack.status === 'available') return pack
-    if (localPack ??= await invoke({op:'localTranslationStatus'}).catch(() => false))
-      return {status:'available', local:true}
-    return pack
+  let localPack = false, retryBrowserAt = 0
+  async function localReady(signal) {
+    if (localPack) return true
+    const ready = await invoke({op:'localTranslationStatus'}).catch(() => false)
+    signal.throwIfAborted()
+    localPack = ready === true
+    return localPack
   }
 
-  async function browserPack() {
-    if (!window.Translator?.availability) return { status: 'unavailable' }
-    let timer
+  async function browserPack(signal) {
+    if (Date.now() < retryBrowserAt || !window.Translator?.availability) return { status: 'unavailable' }
+    let timer, download
     const timeout = new Promise(resolve => { timer = setTimeout(() => resolve('timeout'), 5000) })
     try {
       for (const targetLanguage of ['zh-Hans', 'zh']) {
         const languages = {sourceLanguage: 'en', targetLanguage}
-        const status = await Promise.race([window.Translator.availability(languages).catch(() => 'unavailable'), timeout])
-        if (status === 'timeout') return { status }
-        if (['available', 'downloadable', 'downloading'].includes(status)) return { status, languages }
+        signal.throwIfAborted()
+        let status
+        try { status = await Promise.race([window.Translator.availability(languages), timeout]) }
+        catch { continue }
+        signal.throwIfAborted()
+        if (status === 'timeout') {
+          retryBrowserAt = Date.now() + 30000
+          return { status }
+        }
+        if (status === 'available') return { status, languages }
+        if (!window.refshelfPreview && ['downloadable', 'downloading'].includes(status))
+          download ??= { status, languages }
       }
-      return { status: 'unavailable' }
+      return download ?? { status: 'unavailable' }
     } finally {
       clearTimeout(timer)
     }
   }
 
-  async function translate(text) {
-    if (typeof text !== 'string' || !text.trim()) throw new Error('请先选择英文')
-    translation?.abort()
-    const controller = new AbortController()
-    translation = controller
-    const {signal} = controller
-    let session
-    try {
-      const {languages, status, local} = await languagePack()
+  async function translate({op, text, automatic}, signal) {
+    if (op === 'installLocalTranslation') {
+      if (window.refshelfPreview) throw new Error('预览中不能安装语言包')
+      if (automatic === true || await invoke({op}) !== true) return false
       signal.throwIfAborted()
-      if (local) {
-        signal.addEventListener('abort', () => void invoke({op:'stopTranslation'}).catch(()=>{}), {once:true})
-        return await invoke({op:'localTranslation', text})
-      }
-      if (status === 'timeout') throw new Error('语言包检测超时，请重试')
-      if (!languages) throw new Error('当前设备无法使用英中语言包')
-      signal.throwIfAborted()
-      session = await window.Translator.create({...languages, signal})
-      const translated = []
-      for (const part of text.match(/[\s\S]{1,900}(?:\s|$)|[\s\S]{1,900}/gu)) {
+      localPack = false
+      if (!await localReady(signal)) throw new Error('未检测到本机英中语言包，请重试')
+      return true
+    }
+    if (op === 'translate' && (typeof text !== 'string' || !text.trim())) throw new Error('请先选择英文')
+    const {languages, status} = await browserPack(signal)
+    signal.throwIfAborted()
+    const local = status !== 'available' && await localReady(signal)
+    signal.throwIfAborted()
+    if (op === 'translationStatus') return local ? 'available' : status
+    if (!local && languages && (status === 'available' || automatic !== true)) {
+      let session
+      try {
+        session = await window.Translator.create({...languages, signal})
+        const translated = []
+        for (const part of text.match(/[\s\S]{1,900}(?:\s|$)|[\s\S]{1,900}/gu)) {
+          signal.throwIfAborted()
+          const result = await session.translate(part, {signal})
+          if (!result.trim()) throw new Error('划译结果为空')
+          translated.push(result)
+        }
         signal.throwIfAborted()
-        translated.push(await session.translate(part, {signal}))
+        return translated.join('\n')
+      } catch {
+        signal.throwIfAborted()
+        // A failed WebView may keep reporting "available". Let Reader offer local setup.
+        if (status === 'available') await localReady(signal)
+        signal.throwIfAborted()
+        retryBrowserAt = Date.now() + 30000
+      } finally {
+        session?.destroy?.()
       }
-      return translated.join('\n')
+    }
+    signal.throwIfAborted()
+    if (!localPack) throw new Error(status === 'timeout' ? '语言包检测超时，请重试' : '请先准备本机英中语言包')
+    try {
+      return await invoke({op:'localTranslation', text})
     } catch (error) {
-      if (signal.aborted) throw new Error('划译已取消')
-      if (error.name === 'NotAllowedError') throw new Error('请点击翻译以准备本机语言包')
-      if (!session && error.name === 'Error') throw error
-      throw new Error('本机划译未完成，请检查英中语言包')
+      if (!signal.aborted) localPack = false
+      throw error
+    }
+  }
+
+  async function translationCall(message) {
+    translation?.abort()
+    const controller = translation = new AbortController()
+    const {signal} = controller
+    const cancelled = new Promise((_, reject) => signal.addEventListener('abort', () => {
+      reject(new Error('划译已取消'))
+      void invoke({op:'stopTranslation'}).catch(()=>{})
+    }, {once:true}))
+    try {
+      return await Promise.race([translate(message, signal), cancelled])
     } finally {
-      session?.destroy()
       if (translation === controller) translation = undefined
     }
   }
@@ -179,7 +216,7 @@
           }).then(resolve,reject)
         }
         reject(new Error('桌面操作超时，请核对结果后重试'))
-      }, switching || /^(word|bib|pick|read|lookup|stage|backup|export|save|import|attach)/.test(op) ? 600000 : 90000)
+      }, switching || op === 'installLocalTranslation' || /^(word|bib|pick|read|lookup|stage|backup|export|save|import|attach)/.test(op) ? 600000 : 90000)
       pending.set(id,{resolve,reject,timer,switching,op})
       try {host.postMessage({id,generation,message})}
       catch (e) {pending.delete(id);clearTimeout(timer);reject(e)}
@@ -189,8 +226,7 @@
   async function postMessage(message) {
     if (!message || typeof message !== 'object' || Array.isArray(message) || typeof message.op !== 'string')
       throw new Error('操作无效')
-    if (message.op === 'translationStatus') return (await languagePack()).status
-    if (message.op === 'translate') return translate(message.text)
+    if (['translationStatus','installLocalTranslation','translate'].includes(message.op)) return translationCall(message)
     if (message.op === 'cancelTranslation') { translation?.abort(); return null }
     if (message.op === 'copy') {
       if (typeof message.text !== 'string') throw new Error('复制内容无效')

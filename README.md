@@ -4,7 +4,7 @@
 
 RefShelf is a local reference manager and PDF reader for macOS and Windows. Save passages from several papers in one project. Each excerpt links back to its page, so you can check the wording before citing the paper in Word or LaTeX.
 
-[Latest public GitHub release](https://github.com/Karanthas/RefShelf/releases/latest) · [What's new in v1.2.0](RELEASE_NOTES_v1.2.0.md) · [Installation and recovery](INSTALL.txt) · [中文快速指南](README.zh-CN.md)
+[Latest public GitHub release](https://github.com/Karanthas/RefShelf/releases/latest) · [What's new in v1.2.1](RELEASE_NOTES_v1.2.1.md) · [Installation and recovery](INSTALL.txt) · [中文快速指南](README.zh-CN.md)
 
 **The app uses Simplified Chinese.** This guide includes the labels you'll see on screen.
 
@@ -18,23 +18,23 @@ In this example, 复制摘录 (Copy excerpts) copies three passages with their s
 
 ## Install RefShelf
 
-If you're upgrading, [back up your library](#back-up-and-restore-a-library) and save your Word documents and `.bib` files separately. Quit RefShelf and all running RefShelf Agents. Pick one v1.2.0 package. This release is packaged locally and has not been uploaded to GitHub.
+If you're upgrading, [back up your library](#back-up-and-restore-a-library) and save your Word documents and `.bib` files separately. Quit RefShelf and all running RefShelf Agents. Choose one file for your platform. Published builds are on [GitHub Releases](https://github.com/Karanthas/RefShelf/releases). The filenames below are for v1.2.1.
 
 | Computer | Installer | ZIP |
 | --- | --- | --- |
-| Apple Silicon, macOS 26 or later | [RefShelf-1.2.0-macOS-arm64.pkg](build/release/RefShelf-v1.2.0-Release/RefShelf-1.2.0-macOS-arm64.pkg) | [RefShelf-1.2.0-macOS-arm64.zip](build/release/RefShelf-v1.2.0-Release/RefShelf-1.2.0-macOS-arm64.zip) |
-| Windows x64 with [WebView2 Evergreen](https://developer.microsoft.com/microsoft-edge/webview2/#download-section) | [RefShelf-1.2.0-Windows-x64.exe](build/release/RefShelf-v1.2.0-Release/RefShelf-1.2.0-Windows-x64.exe) | [RefShelf-1.2.0-Windows-x64.zip](build/release/RefShelf-v1.2.0-Release/RefShelf-1.2.0-Windows-x64.zip) |
+| Apple Silicon, macOS 26 or later | `RefShelf-1.2.1-macOS-arm64.pkg` | `RefShelf-1.2.1-macOS-arm64.zip` |
+| Windows x64 with [WebView2 Evergreen](https://developer.microsoft.com/microsoft-edge/webview2/#download-section) | `RefShelf-1.2.1-Windows-x64.exe` | `RefShelf-1.2.1-Windows-x64.zip` |
 
 On Mac, open the PKG or extract the ZIP and drag `RefShelf.app` to Applications. The app has an ad hoc signature and hasn't been notarized by Apple.
 
 On Windows, run the installer if you want browser capture and links back to PDF pages. For the ZIP, extract the entire folder and open `RefShelf.exe`. This unsigned build was cross-compiled on macOS and hasn't been tested on a Windows PC.
 
 <details>
-<summary>Upgrading from v1.0.0 or v1.1.0 on Windows</summary>
+<summary>Upgrading RefShelf on Windows</summary>
 
 The installer defaults to `%LOCALAPPDATA%\Programs\RefShelf Native` and reuses the previous app folder during an upgrade. To move the app, uninstall it first, then choose a new writable empty folder. Uninstalling leaves your library, backups and preferences in place. Open the library in only one version at a time.
 
-To try the new reader on a temporary copy, quit RefShelf and run this in PowerShell with your backup path. Changes to the temporary copy disappear when you close the app. Automatic bibliography updates are off in this mode.
+To try the new reader on a temporary copy, quit RefShelf and run this in PowerShell with your backup path. Changes to the temporary copy disappear when you close the app. Temporary copies disable automatic bibliography updates and offline pack installation.
 
 ```powershell
 & "$env:LOCALAPPDATA\Programs\RefShelf Native\RefShelf.exe" --library-copy "C:\Backups\RefShelf"
@@ -106,6 +106,8 @@ Open 待核对 (Review) for incomplete details, possible duplicates and conflict
 <details>
 <summary>Reader controls and keyboard shortcuts</summary>
 
+To inspect a figure, point at a detail and scroll while holding `Ctrl` on Windows or `⌘` on Mac. A narrow page stays centered. Once it fills the window, the reader brings the original detail back under the pointer where scrolling allows.
+
 Scroll continuously or use the left and right arrows to move by page. Page Up and Page Down move about 90 percent of the viewport. Type a page number and press Enter, choose a zoom percentage, or click 适宽 (Fit width) or 整页 (Fit page). After following an outline entry or an internal link, click 返回上一处 (Go back). The list icon opens the PDF outline when the publisher supplied one.
 
 | Action | Mac | Windows |
@@ -129,7 +131,7 @@ Choose 框选识别 (Recognize region) and draw a box around the text. Open OCR 
 
 Select an English passage and press `⌘Return` or `Ctrl+Enter`. Turn on 选中即译 to translate each selection automatically. You can edit or copy the result. Save it to keep the translation beside the original in your notes.
 
-RefShelf uses Apple's Translation framework on Mac. Windows uses the local Translator API when available. The optional [Argos adapter](windows/rust/README.md) expects a Python environment at `%LOCALAPPDATA%\RefShelf\Translation` with `argostranslate` and an English-to-Chinese model installed. RefShelf doesn't send selections to an online translation service. Offline translation with the Mac language pack and translation on Windows still need testing.
+RefShelf uses Apple’s Translation framework on Mac. On Windows, it first checks for a working local translator. If you see **下载离线包** (Download offline pack), click it and confirm the one-time download of about 107 MB. You can cancel and retry from the selection. The [offline pack](windows/rust/README.md#离线功能) includes its own Python runtime. Once installed, it works offline. Selected text stays on your device.
 
 ## Cite in Microsoft Word
 
@@ -367,10 +369,10 @@ npm run release:windows
 
 The [Windows packaging script](scripts/windows-release.mjs) produces the native installer and ZIP. `npm run check:windows` runs the core Rust tests and the frontend bridge checks. Cross-builds do not launch or verify the Windows executables.
 
-| Target | Output directory for v1.2.0 |
+| Target | Output directory for v1.2.1 |
 | --- | --- |
-| macOS | `build/release/v1.2.0/` |
-| Windows native | `build/release/v1.2.0-windows-native/` |
+| macOS | `build/release/v1.2.1/` |
+| Windows native | `build/release/v1.2.1-windows-native/` |
 
 Each directory contains the installer, app ZIP, connector ZIP, `INSTALL.txt` and `SHA256SUMS.txt`. Both scripts stop if the output directory already exists. Neither publishes to GitHub.
 
@@ -386,7 +388,7 @@ Each directory contains the installer, app ZIP, connector ZIP, `INSTALL.txt` and
 | `npm run check:bib` | Project file updates, external edits, missing files and changes of destination |
 | `npm run check:word` | Citation groups and styles without Office |
 | `npm run check -- word` | With desktop Word running on Mac, insert and refresh citations, reopen a temporary manuscript and verify that making a submission copy leaves the original unchanged |
-| `npm run check:windows` | Core native Rust tests and the frontend bridge |
+| `npm run check:windows` | Rust tests, the Windows bridge, zoom positioning and offline translation setup with a simulated host |
 
 </details>
 

@@ -553,6 +553,11 @@ pub fn run(base: PathBuf, preview: bool, file: Attachment, rx: Receiver<Value>, 
     let mut desktop = Desktop::new(base, preview, file);
     desktop.events = Some(tx.clone());
     let mut translation: Option<crate::translation::Translation> = None;
+    let cancel = |job: Option<crate::translation::Translation>| {
+        if let Some(reply) = job.and_then(|mut job| job.poll(true)) {
+            let _ = tx.send(reply);
+        }
+    };
     let mut last = Instant::now();
     loop {
         if let Some(reply) = translation.as_mut().and_then(|job| job.poll(false)) {
@@ -580,17 +585,14 @@ pub fn run(base: PathBuf, preview: bool, file: Attachment, rx: Receiver<Value>, 
                     let op = frame["message"]["op"].as_str().unwrap_or("");
                     if matches!(
                         op,
-                        "localTranslation"
-                            | "localTranslationStatus"
-                            | "stopTranslation"
+                        "stopTranslation"
                             | "newLibrary"
                             | "openLibrary"
                             | "retryLibrary"
                             | "migrateLibrary"
                             | "restore"
-                    ) && let Some(reply) = translation.take().and_then(|mut job| job.poll(true))
-                    {
-                        let _ = tx.send(reply);
+                    ) {
+                        cancel(translation.take());
                     }
                     match op {
                         "storageSize" if desktop.store.is_some() => {
@@ -607,7 +609,24 @@ pub fn run(base: PathBuf, preview: bool, file: Attachment, rx: Receiver<Value>, 
                             });
                             continue;
                         }
-                        "localTranslation" | "localTranslationStatus" => {
+                        "installLocalTranslation" if preview => {
+                            Err(anyhow::anyhow!("预览不能安装英中语言包"))
+                        }
+                        "installLocalTranslation"
+                            if frame["message"].as_object().is_none_or(|m| m.len() != 1) =>
+                        {
+                            Err(anyhow::anyhow!("安装请求不能指定参数"))
+                        }
+                        "localTranslationStatus" if translation.is_some() => Ok(json!(false)),
+                        "localTranslation" | "installLocalTranslation"
+                            if translation.as_ref().is_some_and(|job| job.installing()) =>
+                        {
+                            Err(anyhow::anyhow!("正在准备英中语言包"))
+                        }
+                        "localTranslation"
+                        | "localTranslationStatus"
+                        | "installLocalTranslation" => {
+                            cancel(translation.take());
                             match crate::translation::Translation::start(&frame) {
                                 Ok(job) => {
                                     translation = Some(job);
@@ -639,9 +658,7 @@ pub fn run(base: PathBuf, preview: bool, file: Attachment, rx: Receiver<Value>, 
             last = Instant::now();
         }
     }
-    if let Some(mut job) = translation {
-        job.poll(true);
-    }
+    cancel(translation);
     desktop.queue.stop();
     let _ = desktop.file.clear(None);
 }

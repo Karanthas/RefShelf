@@ -2,32 +2,35 @@
 
 # RefShelf 中文快速指南
 
-[English README](README.md) · [v1.2.0 发布说明](RELEASE_NOTES_v1.2.0.md) · [安装与恢复速查](INSTALL.txt) · [备份与恢复](#备份与恢复)
+[English README](README.md) · [v1.2.1 发布说明](RELEASE_NOTES_v1.2.1.md) · [安装与恢复速查](INSTALL.txt) · [备份与恢复](#备份与恢复)
 
 RefShelf 将文献和笔记保存在本机。你可以在整个文献库中查一句话，点进原页，选中段落写笔记。两个版本都支持先收题录、稍后补 PDF，以及按任务授权的本地工具。
 
-本指南适用于本地打包的 v1.2.0。该版本暂未上传 GitHub，[GitHub Releases](https://github.com/Karanthas/RefShelf/releases/latest) 仍指向最后公开版本。
+本指南适用于 v1.2.1。已发布的安装包和 ZIP 可在 [GitHub Releases](https://github.com/Karanthas/RefShelf/releases) 查看。
+
+将指针停在图表细节上，按住 `Ctrl`（Windows）或 `⌘`（Mac）滚动鼠标滚轮。连续放大时，较窄的页面会保持居中。出现横向滚动空间后，阅读器会尽量让原来的细节重新对准指针。
 
 ## 在 Windows 上使用
 
 Windows x64 原生版需要 WebView2 Evergreen Runtime。向导默认把程序安装在 `%LOCALAPPDATA%\Programs\RefShelf Native`，也可选择单独的可写空目录。升级沿用原目录。要换盘，先卸载程序，再选新目录安装。卸载会保留库、备份和偏好。MCP 客户端使用绝对路径时，请把 `refshelf-agent.exe` 改为新路径并保留 `--mcp`。
 
-安装前先备份文献库、Preferences、项目 `.bib` 和 Word 文稿，再退出旧版 RefShelf 及所有 RefShelf Agent 进程。运行本地安装包 [RefShelf-1.2.0-Windows-x64.exe](build/release/RefShelf-v1.2.0-Release/RefShelf-1.2.0-Windows-x64.exe)，或完整解压 [Windows ZIP](build/release/RefShelf-v1.2.0-Release/RefShelf-1.2.0-Windows-x64.zip) 后打开 `RefShelf.exe`。Windows 包未签名，也尚未在 Windows 实机验证。
+安装前先备份文献库、Preferences、项目 `.bib` 和 Word 文稿，再退出旧版 RefShelf 及所有 RefShelf Agent 进程。运行 `RefShelf-1.2.1-Windows-x64.exe`，或完整解压 `RefShelf-1.2.1-Windows-x64.zip` 后打开 `RefShelf.exe`。需要浏览器收录或从链接返回原文时，请用安装包。
 
 - **收录**　拖入 PDF 或文件夹，按 Ctrl+O 选择 PDF。在 PDF 按钮旁展开菜单，可导入 BibTeX、RIS，或粘贴 DOI、arXiv ID 和 PMID。核对后确认收录。失败的条目可在「待核对」里单独重试。稍后补 PDF 时保留原引用键。
-- **阅读**　在文献库按 Ctrl+F 查全库，在阅读器里按同一快捷键查当前论文。阅读器使用本地 PDF.js Viewer，后台由 PDFium 提取正文，扫描页由 Tesseract 识别，随包提供英文和简体中文两种数据。选中英文后按 Ctrl+Enter，优先使用可用的本机 Translator；可选 Argos 适配器见 [Windows 原生说明](windows/rust/README.md)。
+- **阅读**　在文献库按 Ctrl+F 查全库，在阅读器里按同一快捷键查当前论文。阅读器使用本地 PDF.js Viewer，后台由 PDFium 提取正文，扫描页由 Tesseract 识别，随包提供英文和简体中文两种数据。
+- **划译**　选中英文后按 Ctrl+Enter。若出现「下载离线包」，点击并确认下载。首次约需下载 107 MB，可取消或重试。准备完成后可断网使用，无需预装 Python。选区只在本机翻译。详见 [Windows 离线功能](windows/rust/README.md#离线功能)。
 - **引用与导出**　选中文献后按 Ctrl+Shift+C 复制 LaTeX 引用命令。还可以导出 BibTeX、BibLaTeX、正文 Markdown 和带原页坐标的 JSON。
 - **备份**　默认文献库位于 `%LOCALAPPDATA%\RefShelf\Library`，卸载时保留。升级或换电脑前，请先[备份文献库](#备份与恢复)。
 
 [CLI 和 MCP](mac/Contract.md) 使用上次打开的库。每次授权限定一个项目，最长十分钟。可在文献库菜单「结束所有本机授权」。项目建好后可以关闭阅读器。收录新 PDF 后，对新文献 ID 授予读取权限，即可直接查原文。指定页码时优先索引该页，查章节或证据时每次最多补两页。持有全文权限的 `fulltext` 请求会处理剩余待索引页。
 
-若用 Windows v1.1.0 的 Agent 合并过条目，请对照操作记录核实主条目题名、年份等字段。v1.2.0 不会批量改写历史合并。
+若用 Windows v1.1.0 的 Agent 合并过条目，请对照操作记录核实主条目题名、年份等字段。升级不会批量改写历史合并。
 
-自动测试覆盖核心 Rust 路径和前端桥。Windows 实机安装、原生渲染组件、外部链接唤起、系统对话框、OCR、真实划译和 Word 集成均暂缓验证。
+Windows v1.2.1 在 macOS 上交叉构建，未签名。原生滚轮定位、离线包首次安装和断网重启划译仍待 Windows 实机复测。
 
 ## 在 Mac 上使用
 
-打开本地 [RefShelf-1.2.0-macOS-arm64.pkg](build/release/RefShelf-v1.2.0-Release/RefShelf-1.2.0-macOS-arm64.pkg) 安装，或解压 [macOS ZIP](build/release/RefShelf-v1.2.0-Release/RefShelf-1.2.0-macOS-arm64.zip) 后把应用拖进「应用程序」。该构建采用本地临时签名，未公证。
+打开 `RefShelf-1.2.1-macOS-arm64.pkg` 安装，或解压 `RefShelf-1.2.1-macOS-arm64.zip` 后把应用拖进「应用程序」。该构建采用本地临时签名，未公证。
 
 当前构建面向 Apple Silicon 和 macOS 26 或更高版本。如果只有源码，先按下方的[构建步骤](#开发)生成 `build/RefShelf.app`。新用户的默认文献库位于 `~/Library/Application Support/RefShelf/我的文献库`。用过 Paper Reader 的用户可继续使用原位置的文献库和旧的原文链接。
 
@@ -113,7 +116,7 @@ Mac 版已用 Word 16.85.2 实测中英合引、重开更新和静态副本。Wi
 
 `npm run check:word` 检查引文与样式，无须 Office。在 Mac 上打开桌面版 Word 后，`npm run check -- word` 会新建临时样稿，验证保存重开、刷新、光标位置和投稿副本，最后输出样稿目录。
 
-原生包可在 Windows x64 上使用 MSVC、Node.js 24、7-Zip、Bash 和 NSIS 构建，也可在 macOS 上用 LLVM-MinGW 交叉构建。`npm run check:windows` 运行核心 Rust 测试和前端桥检查，`npm run release:windows` 调用 `scripts/windows-release.mjs`，输出到 `build/release/v1.2.0-windows-native/`。旧包和已有目录保留，脚本不会发布到 GitHub，也不代表完成 Windows 真机验证。
+原生包可在 Windows x64 上使用 MSVC、Node.js 24、7-Zip、Bash 和 NSIS 构建，也可在 macOS 上用 LLVM-MinGW 交叉构建。`npm run check:windows` 检查 Rust、前端桥、滚轮定位和划译流程，`npm run release:windows` 调用 `scripts/windows-release.mjs`，输出到 `build/release/v1.2.1-windows-native/`。旧包和已有目录保留，脚本不会发布到 GitHub，也不代表完成 Windows 真机验证。
 
 需要 Node 24、npm 和装有 macOS 26 SDK 的 Xcode。在项目根目录运行以下命令。
 
@@ -123,7 +126,7 @@ npm run build
 open "build/RefShelf.app"
 ```
 
-`npm run release` 构建应用并生成本地安装包、应用 ZIP、扩展 ZIP、离线指南 `INSTALL.txt` 和校验文件。已有同版本目录时会停止，不会上传到 GitHub。
+`npm run release` 在 `build/release/v1.2.1/` 生成本地安装包、应用 ZIP、扩展 ZIP、离线指南 `INSTALL.txt` 和校验文件。已有同版本目录时会停止，不会上传到 GitHub。
 
 `npm run check -- import` 检查题录、补件、键冲突撤销和待查恢复。`npm run check -- layout` 检查混排、分栏、搜索定位及纠错保留。`npm run check` 验证收录、版本保护、引用、独立恢复和损坏附件拦截。`npm run check -- agent` 使用临时库验证一次授权任务和一次越界拒绝。`npm run dev` 只预览界面，文件和数据操作依赖原生宿主。
 
