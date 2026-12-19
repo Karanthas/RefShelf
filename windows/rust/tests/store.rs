@@ -1,3 +1,4 @@
+mod common;
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use refshelf::Store;
 use serde_json::json;
@@ -6,7 +7,7 @@ use std::fs;
 use tempfile::tempdir;
 
 fn pdf() -> Vec<u8> {
-    b"%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\n%%EOF".to_vec()
+    common::PDF.to_vec()
 }
 
 #[test]
@@ -196,13 +197,37 @@ fn old_library_roundtrip_conflict_and_backup() -> anyhow::Result<()> {
     store.backup(&backup)?;
     drop(store);
     let restored = root.path().join("Restored");
-    Store::restore(&backup, &restored)?;
+    common::restore(&backup, &restored)?;
     let store = Store::open(&restored, false)?;
     assert_eq!(store.paper(id)?["key"], original["key"]);
     assert_eq!(store.pdf(id)?, pdf());
 
     fs::write(backup.join("files").join(format!("{id}.pdf")), b"changed")?;
     assert!(Store::restore(&backup, &root.path().join("Rejected")).is_err());
+    Ok(())
+}
+
+#[test]
+fn reject_invalid_page_registration() -> anyhow::Result<()> {
+    let temp = tempdir()?;
+    let source = Store::open(&temp.path().join("Source"), true)?;
+    let backup = temp.path().join("Backup");
+    let target = temp.path().join("Target");
+    source.call(
+        "importPDF",
+        &json!({"name":"sample.pdf","pages":1,"bytes":BASE64.encode(pdf())}),
+        "desktop",
+    )?;
+    source.backup(&backup)?;
+    for pages in [0, -1, 2] {
+        rusqlite::Connection::open(backup.join("library.sqlite"))?
+            .execute("UPDATE papers SET pages=?", [pages])?;
+        assert!(
+            Store::restore(&backup, &target).is_err(),
+            "recovery accepted invalid page registration {pages}"
+        );
+        assert!(!target.exists());
+    }
     Ok(())
 }
 

@@ -6,12 +6,14 @@ import {EventBus, LinkTarget, PDFLinkService, PDFViewer} from 'pdfjs-dist/web/pd
 import 'pdfjs-dist/web/pdf_viewer.css'
 import worker from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import {Icon} from './Icons'
-import {call, copy, isPreview, isWindows, sourceLink, type Box, type Hit, type IndexedPage, type Mark, type Paper} from './native'
+import SyncMarks from './SyncMarks'
+import {markID} from './sync'
+import {call, copy, isNative, isPreview, isWindows, sourceLink, type Box, type Hit, type IndexedPage, type Mark, type Paper} from './native'
 import './reader.css'
 
 GlobalWorkerOptions.workerSrc = worker
 
-type Props = {paper: Paper; hit?: Hit; onBack: () => void; onSave: (p: Paper) => Promise<Paper>; notify: (text: string) => void}
+type Props = {paper: Paper; libraryID: string; refresh: () => Promise<unknown>; hit?: Hit; onBack: () => void; onSave: (p: Paper) => Promise<Paper>; notify: (text: string) => void}
 type Fit = 'page-width' | 'page-fit'
 type Position = {page: number; zoom: number; fit?: Fit; top: number; left: number}
 type Sheet = {page: number; wrapper: HTMLElement}
@@ -111,7 +113,7 @@ function validPage(pdf: PDFDocumentProxy, n: number) {
   return n >= 1 && n <= pdf.numPages && Number.isInteger(n)
 }
 
-function DocumentView({paper, hit, pdf, initial, initialSheet, notify, onSave, onBack}: Props & {pdf: PDFDocumentProxy; initial: Position; initialSheet: PDFPageProxy}) {
+function DocumentView({paper, libraryID, refresh, hit, pdf, initial, initialSheet, notify, onSave, onBack}: Props & {pdf: PDFDocumentProxy; initial: Position; initialSheet: PDFPageProxy}) {
   const {id, hash, marks} = paper
   const valid = (m: Mark) => m.hash === hash && parts(m).every(p => validPage(pdf, p.page))
   const target = hit?.id === id && hit.page === initialSheet.pageNumber && (!hit.hash || hit.hash === hash) ? hit : undefined
@@ -149,6 +151,7 @@ function DocumentView({paper, hit, pdf, initial, initialSheet, notify, onSave, o
     checking: '检测中', downloadable: '下载语言包', downloading: '下载中', available: '离线翻译',
   } as Record<string, string>)[pack] ?? '翻译'
   const [saving, setSaving] = useState(false)
+  const [syncing, setSyncing] = useState(false)
   const [translating, setTranslating] = useState(false)
   const [failure, setFailure] = useState('')
   const request = useRef(0), findRequest = useRef(0), persistTimer = useRef(0)
@@ -156,6 +159,8 @@ function DocumentView({paper, hit, pdf, initial, initialSheet, notify, onSave, o
   const stage = useRef<HTMLDivElement>(null), findInput = useRef<HTMLInputElement>(null)
   const start: Position = target ? {...initial, page, top: 0, left: 0} : {...initial, page}
   const report = useCallback((e: unknown) => notify(errorText(e)), [notify])
+  // An incoming library revision can replace OCR text while this document stays open.
+  useLayoutEffect(() => setIndexes({}), [paper.version])
   const currentIndex = indexes[page]
 
   function snapshot(view: PDFViewer): Position {
@@ -357,7 +362,7 @@ function DocumentView({paper, hit, pdf, initial, initialSheet, notify, onSave, o
   function showSelection(pieces: Piece[], rect?: {top: number; bottom: number; x: number}) {
     const [first, ...segments] = pieces
     const mark: Mark = previous ? {...previous, segments: [...previous.segments ?? [], ...pieces]}
-      : {...first, ...(segments.length ? {segments} : {}), id: crypto.getRandomValues(new Uint32Array(4)).join('-'), hash, translation: '', note: ''}
+      : {...first, ...(segments.length ? {segments} : {}), id: markID(), hash, translation: '', note: ''}
     if (translating) void call('cancelTranslation').catch(report)
     request.current++; setDraft(mark); setFailure(''); setTranslating(false); setPrevious(undefined)
     const bar = stage.current?.getBoundingClientRect().top ?? 62
@@ -436,7 +441,7 @@ function DocumentView({paper, hit, pdf, initial, initialSheet, notify, onSave, o
   }
   useEffect(() => {
     function key(e: KeyboardEvent) {
-      if (e.defaultPrevented || e.isComposing || document.querySelector('dialog[open], [role="dialog"][aria-modal="true"], [role=menu]:not([aria-hidden=true])')) return
+      if (syncing || e.defaultPrevented || e.isComposing || document.querySelector('dialog[open], [role="dialog"][aria-modal="true"], [role=menu]:not([aria-hidden=true])')) return
       const command = e.ctrlKey || e.metaKey
       if (command && e.key.toLowerCase() === 'f') {
         e.preventDefault(); showFind(); return
@@ -509,13 +514,13 @@ function DocumentView({paper, hit, pdf, initial, initialSheet, notify, onSave, o
     const visible = sheets.map(sheet => sheet.page)
     if (visible.length) void read(visible.sort((a, b) => Number(a === page) - Number(b === page)))
     return () => { closed = true; clearTimeout(timer) }
-  }, [id, page, sheets, reload])
+  }, [id, page, sheets, reload, paper.version])
   const highlights = useMemo(() => {
     const byPage: Record<number, Box[]> = {}
     for (const part of marks.filter(valid).flatMap(parts)) (byPage[part.page] ??= []).push(...part.boxes)
     return byPage
   }, [marks, hash])
-  return <div className="reader" data-editing={!!draft || saving || translating || sidebar === 'edit' || sidebar === 'ocr'}>
+  return <div className="reader" inert={syncing} data-editing={syncing || !!draft || saving || translating || sidebar === 'edit' || sidebar === 'ocr'}>
     <header className="rd-bar">
       <div className="rd-row"><Button aria-label="返回文献库" title="返回文献库" icon={<span className="rd-back"><Icon name="arrow"/></span>} onClick={onBack}/><strong title={paper.title}>{paper.title}</strong></div>
       <Glass className="rd-row rd-pages">
@@ -572,6 +577,9 @@ function DocumentView({paper, hit, pdf, initial, initialSheet, notify, onSave, o
       {previous && <div className="rd-float">继续选择本页文字 <button onClick={dismiss}>取消</button></div>}
       {sidebar && <aside className="rd-side">
         <div className="rd-row rd-heading"><strong>{sidebar === 'notes' ? '高亮与笔记' : sidebar === 'ocr' ? 'OCR 校对' : sidebar === 'outline' ? '目录' : '摘录笔记'}</strong>
+          {sidebar === 'notes' && isNative && !isPreview && <SyncMarks key={libraryID + ':' + paper.version}
+            paper={paper} libraryID={libraryID} refresh={refresh} notify={notify} disabled={!!draft || saving || translating || regionPending}
+            syncing={syncing} setSyncing={setSyncing}/>}
           <button aria-label="关闭侧栏" onClick={() => { dismiss(); setSidebar(undefined) }}><Icon name="close"/></button></div>
         {sidebar === 'outline' && (outline.length ? <Outline nodes={outline} open={openDestination}/> : <p>暂无目录</p>)}
         {sidebar === 'notes' && <>

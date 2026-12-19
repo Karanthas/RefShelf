@@ -14,7 +14,9 @@ use std::{
 };
 use uuid::Uuid;
 
+mod library_sync;
 mod metadata;
+mod sync;
 
 const MAX_PDF_BYTES: usize = 192 * 1024 * 1024;
 
@@ -22,6 +24,9 @@ pub struct Store {
     pub db: Connection,
     pub root: PathBuf,
     library_id: String,
+    sync_ticket: RefCell<Option<sync::Ticket>>,
+    library_ticket: RefCell<Option<library_sync::Ticket>>,
+    dav_pdfs: RefCell<BTreeSet<String>>,
     new_pdfs: RefCell<BTreeSet<String>>,
 }
 
@@ -31,6 +36,9 @@ impl Store {
             db,
             root,
             library_id: Uuid::new_v4().to_string(),
+            sync_ticket: RefCell::default(),
+            library_ticket: RefCell::default(),
+            dav_pdfs: RefCell::default(),
             new_pdfs: RefCell::default(),
         }
     }
@@ -129,11 +137,7 @@ impl Store {
                     r.get::<_, bool>(0)
                 })?
         {
-            let backup = self
-                .root
-                .join(format!("library.sqlite-before-metadata-{}", Uuid::new_v4()));
-            self.db
-                .execute("VACUUM INTO ?", [backup.to_str().context("备份路径无效")?])?;
+            self.before_upgrade("metadata")?;
         }
         self.db.execute_batch(
             "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
@@ -147,6 +151,16 @@ impl Store {
              CREATE TABLE IF NOT EXISTS store_settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
              INSERT OR IGNORE INTO store_settings(key,value) VALUES('paused','0');",
         )?;
+        Ok(())
+    }
+
+    fn before_upgrade(&self, feature: &str) -> Result<()> {
+        let backup = self.root.join(format!(
+            "library.sqlite-before-{feature}-{}",
+            Uuid::new_v4()
+        ));
+        self.db
+            .execute("VACUUM INTO ?", [backup.to_str().context("备份路径无效")?])?;
         Ok(())
     }
 
@@ -402,6 +416,7 @@ impl Store {
             "SELECT batch FROM metadata_batches WHERE actor='desktop:metadata' AND undone IS NULL ORDER BY rowid DESC LIMIT 1", [], |r| r.get::<_,String>(0)).optional()? {
             snapshot["undoBatch"] = json!(batch);
         }
+        self.library_sync_status(&mut snapshot)?;
         Ok(snapshot)
     }
 
@@ -586,6 +601,7 @@ impl Store {
             .filter(|v| *v > 0 && *v <= 100_000)
             .ok_or_else(|| anyhow!("PDF 页数无效"))?;
         let hash = sha256(&bytes);
+        self.check_pending_hash("", &hash)?;
         if let Some(id) = self
             .db
             .query_row("SELECT id FROM papers WHERE hash=?", [&hash], |r| {
@@ -774,10 +790,6 @@ impl Store {
 
     fn attach_pdf(&self, args: &Value, actor: &str) -> Result<Value> {
         let id = value_str(args, "id")?;
-        let paper = self.paper(id)?;
-        if paper["pages"].as_i64().unwrap_or(0) != 0 {
-            bail!("这条文献已有附件")
-        }
         let version = args["version"]
             .as_i64()
             .ok_or_else(|| anyhow!("文献已被修改"))?;
@@ -787,35 +799,83 @@ impl Store {
             .ok_or_else(|| anyhow!("PDF 页数无效"))?;
         let bytes = pdf_bytes(value_str(args, "bytes")?)?;
         let hash = sha256(&bytes);
+        self.attach_bytes(id, version, pages, &bytes, &hash, actor)?;
+        self.save_cover(args, id, &hash);
+        Ok(json!(true))
+    }
+
+    fn attach_bytes(
+        &self,
+        id: &str,
+        version: i64,
+        pages: i64,
+        bytes: &[u8],
+        hash: &str,
+        actor: &str,
+    ) -> Result<()> {
+        if self.paper(id)?["pages"] != 0 {
+            bail!("这条文献已有附件")
+        }
         if self
             .db
-            .query_row("SELECT 1 FROM papers WHERE hash=?", [&hash], |_| Ok(()))
+            .query_row("SELECT 1 FROM papers WHERE hash=?", [hash], |_| Ok(()))
             .optional()?
             .is_some()
         {
             bail!("这篇文献已在文献库中")
         }
-        let target = self.root.join("files").join(format!("{id}.pdf"));
-        if target.parent().unwrap().canonicalize()? != self.root.join("files") {
-            bail!("附件目录无效")
-        }
-        let mut output = fs::File::create_new(&target)?;
+        let files = self.root.join("files");
+        let (_guard, identity) = sync::open_checked(&files, true)?;
+        let name = format!("{id}.pdf");
+        let target = files.join(&name);
+        let check = || {
+            if files.canonicalize()? != files
+                || target.parent() != Some(files.as_path())
+                || sync::open_checked(&files, true)?.1 != identity
+            {
+                bail!("附件目录无效")
+            }
+            Ok(())
+        };
+        check()?;
+        let received = actor == "desktop:sync";
+        // An interruption may have left the verified archive just before the DB commit.
+        let existing = if received && target.try_exists()? {
+            let (file, _) = sync::open_checked(&target, false)?;
+            if !matches_hash(&file, bytes.len(), hash)? {
+                bail!("已有原件与同步记录不符")
+            }
+            Some(file)
+        } else {
+            sync::publish(&files, name, bytes, check)?;
+            None
+        };
         let result = (|| -> Result<()> {
-            output.write_all(&bytes)?;
-            output.sync_all()?;
-            drop(output);
-            let changed=self.db.execute("UPDATE papers SET hash=?,pages=?,version=version+1,actor=? WHERE id=? AND version=? AND pages=0 AND trashed=0",params![hash,pages,actor,id,version])?;
+            let tx = rusqlite::Transaction::new_unchecked(
+                &self.db,
+                rusqlite::TransactionBehavior::Immediate,
+            )?;
+            let clean = received
+                && !tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sync_library_dirty WHERE id=?)",
+                    [id],
+                    |r| r.get::<_, bool>(0),
+                )?;
+            let marks = self.attachment_marks(id, hash, pages)?;
+            let changed=tx.execute("UPDATE papers SET hash=?,pages=?,version=version+1,actor=?,data=json_set(data,'$.marks',json(?)) WHERE id=? AND version=? AND pages=0 AND trashed=0",params![hash,pages,actor,marks.to_string(),id,version])?;
             if changed == 0 {
                 bail!("文献已被修改")
             }
+            if clean {
+                tx.execute("DELETE FROM sync_library_dirty WHERE id=?", [id])?;
+            }
+            tx.commit()?;
             Ok(())
         })();
-        if let Err(error) = result {
+        if result.is_err() && existing.is_none() {
             let _ = fs::remove_file(target);
-            return Err(error);
         }
-        self.save_cover(args, id, &hash);
-        Ok(json!(true))
+        result
     }
 
     pub(crate) fn citation_key(
@@ -1054,7 +1114,10 @@ impl Store {
     }
 
     pub fn restore(source: &Path, destination: &Path) -> Result<()> {
-        Self::read_only(source)?.copy_snapshot(destination, |_| {})
+        let _root = sync::open_checked(source, true)?;
+        let _files = sync::open_checked(&source.join("files"), true)?;
+        sync::database_id(&source.join("library.sqlite"))?;
+        Self::read_only(source)?.stage_snapshot(destination, |_| {}, true)
     }
 
     // Reserve SQLite's writer slot on a second connection. The backup API needs
@@ -1072,6 +1135,15 @@ impl Store {
     }
 
     pub(crate) fn copy_snapshot(&self, destination: &Path, progress: impl Fn(&str)) -> Result<()> {
+        self.stage_snapshot(destination, progress, false)
+    }
+
+    fn stage_snapshot(
+        &self,
+        destination: &Path,
+        progress: impl Fn(&str),
+        restore: bool,
+    ) -> Result<()> {
         if !destination.is_absolute() || inside(&self.root, destination)? {
             bail!("请选择文献库以外的空目录")
         }
@@ -1095,6 +1167,16 @@ impl Store {
         progress("复制文献库");
         let tx = self.db.unchecked_transaction()?;
         let count: i64 = tx.query_row("SELECT count(*) FROM papers", [], |r| r.get(0))?;
+        // read_paper hides the hash of placeholders. Check the raw registration
+        // before paper_files can skip a damaged PDF record with zero pages.
+        if tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM papers WHERE typeof(pages)<>'integer'
+             OR pages<0 OR (pages=0 AND hash IS NOT ('ref:' || id)))",
+            [],
+            |row| row.get::<_, bool>(0),
+        )? {
+            bail!("文献库中的 PDF 页数或占位记录无效")
+        }
         let mut copy = Connection::open(stage.path().join("library.sqlite"))?;
         Backup::new(&tx, &mut copy)?.run_to_completion(
             100,
@@ -1111,7 +1193,12 @@ impl Store {
                 bail!("库内原件无效")
             }
             let mut copy = fs::File::create_new(output.join(name))?;
-            std::io::copy(&mut fs::File::open(attachment)?, &mut copy)?;
+            let mut input = if restore {
+                sync::open_checked(&attachment, false)?.0
+            } else {
+                fs::File::open(attachment)?
+            };
+            std::io::copy(&mut input, &mut copy)?;
             copy.sync_all()?;
         }
         tx.commit()?;
@@ -1127,13 +1214,23 @@ impl Store {
             bail!("文献库副本校验失败")
         }
         for entry in attachments {
-            checked.pdf(entry.strip_suffix(".pdf").unwrap())?;
+            let id = entry.strip_suffix(".pdf").unwrap();
+            let bytes = checked.pdf(id)?;
+            if restore && crate::index::page_count(&bytes)? != checked.paper(id)?["pages"] {
+                bail!("备份中的 PDF 页数不符")
+            }
         }
         drop(checked);
+        if restore {
+            let staged = Self::open(stage.path(), false)?;
+            staged.detach_sync()?;
+            staged.snapshot()?;
+        }
 
         // Never remove a populated destination, even if it changed during the copy.
         let existed = destination.try_exists()?;
         if existed {
+            sync::open_checked(destination, true)?;
             fs::remove_dir(destination).context("目标目录必须为空且可写")?;
         }
         if let Err(error) = fs::rename(stage.path(), destination) {
@@ -1272,6 +1369,18 @@ fn pdf_bytes(value: &str) -> Result<Vec<u8>> {
 }
 fn sha256(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
+}
+
+fn matches_hash(file: &fs::File, size: usize, hash: &str) -> Result<bool> {
+    use std::io::Read;
+    if file.metadata()?.len() != size as u64 {
+        return Ok(false);
+    }
+    let mut digest = Sha256::new();
+    if std::io::copy(&mut file.take(size as u64 + 1), &mut digest)? != size as u64 {
+        bail!("文件长度已变化")
+    }
+    Ok(format!("{:x}", digest.finalize()) == hash)
 }
 fn now() -> f64 {
     SystemTime::now()

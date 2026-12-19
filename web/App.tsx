@@ -9,9 +9,10 @@ import {
 } from 'glisse'
 import { call, copy, isNative, isPreview, isWindows, type Paper, type Hit, type Library, type Reference, type Report, type StorageInfo } from './native'
 import { useColumns } from './Columns'
-import { useMetadata, RowStatus, Suggestions, sourceName } from './Metadata'
-import { identifier, incomplete, fields, labels, missing } from './fields'
+import { useMetadata, RowStatus, Suggestions } from './Metadata'
+import { identifier, incomplete, fields, labels, missing, sourceName } from './fields'
 import type { Evidence, Field } from './native'
+import {useWebDAV} from './webdav'
 import Storage, { type StorageAction } from './Storage'
 import { Icon, PaperStack, type IconName } from './Icons'
 import { Excerpt, excerpts, matchesNote, quoteText } from './Notes'
@@ -142,6 +143,9 @@ function App() {
     if (generation === libraryGeneration.current) setLib(snapshot)
     return snapshot
   },[])
+  const editing=useCallback(()=>!!saveDraft.current || !!document.querySelector('.reader[data-editing="true"], .details.conflict'),[])
+  const readyToSync=useCallback(()=>!busyLock.current && !editing() && !document.querySelector('dialog[open]'),[editing])
+  const dav=useWebDAV(isNative && !isPreview && storage?.status==='ready'?lib.libraryID:'',settings,call,readyToSync,refresh)
   const meta=useMetadata(lib,refresh,notify)
   const visible = useMemo(()=>{
     if (notes) return []
@@ -309,6 +313,7 @@ function App() {
     if (busyLock.current || document.querySelector('dialog[open]')) return
     notify('')
     setSettings(true)
+    if (lib.librarySync?.paired) void refresh().catch(e=>notify(describe(e)))
   }
   function storageAction(op: StorageAction, useDefault = false) {
     if (isPreview || !storage) return
@@ -535,7 +540,7 @@ function App() {
     try {
       const updated=await call<Paper>('save',{paper})
       if (generation !== libraryGeneration.current) return updated
-      const preserved={...updated,versions:paper.versions,related:paper.related,mergedInto:paper.mergedInto,aliases:paper.aliases,drafts:paper.drafts}
+      const preserved={...updated,pendingPDF:paper.pendingPDF,versions:paper.versions,related:paper.related,mergedInto:paper.mergedInto,aliases:paper.aliases,drafts:paper.drafts}
       setLib(l=>({...l,papers:l.papers.map(p=>p.id===paper.id ? preserved:p)}))
       return preserved
     } catch (e) {
@@ -631,8 +636,8 @@ function App() {
     setProjectName(undefined); go('project:'+name)
   })
   if (isNative && !storage) return <main className="library-start"><Spinner/></main>
-  const panel = storage && <Storage info={storage} open={settings} busy={busy} notice={notice} notify={notify}
-    run={run} editing={()=>!!saveDraft.current || !!document.querySelector('.reader[data-editing="true"], .details.conflict')}
+  const panel = storage && <Storage lib={lib} refresh={refresh} info={storage} open={settings} busy={busy} notice={notice} notify={notify}
+    run={run} editing={editing} dav={dav}
     close={()=>setSettings(false)} act={storageAction}/>
   if (isNative && storage?.status !== 'ready') return <>{panel}</>
   const libraryMenu:MenuEntry[] = [
@@ -644,7 +649,7 @@ function App() {
   return <>
     {panel}
     {opened && <Suspense fallback={<div className="center"><Spinner/></div>}>
-      <Reader key={opened.id+JSON.stringify(reader?.hit)} paper={opened} hit={reader?.hit} onBack={()=>setReader(undefined)} onSave={save} notify={notify}/>
+      <Reader key={opened.id+JSON.stringify(reader?.hit)} paper={opened} libraryID={lib.libraryID} refresh={refresh} hit={reader?.hit} onBack={()=>setReader(undefined)} onSave={save} notify={notify}/>
     </Suspense>}
     <SidebarProvider className="workspace" hidden={!!opened} breakpoint={820} shortcut={opened?false:'b'}>
       <Sidebar className="library-side" aria-label="文献库导航" value={section} onValueChange={value=>guard(()=>go(value))}>
@@ -672,6 +677,7 @@ function App() {
           {loading && <button className="plain" title={progress.paused?'继续':'暂停'} aria-label={progress.paused?'继续':'暂停'} onClick={()=>run('',async()=>{const paused=!progress.paused;await call('pause',{paused});await refresh()})}><Icon name={progress.paused?'play':'pause'}/></button>}
           {(progress.error||progress.failed>0) && <button className="plain" aria-label="重试" title="重试" onClick={()=>run('',async()=>{await call('retry');await refresh()})}><Icon name="restore"/></button>}
         </div>}
+          {dav.message && !dav.paused && <Button icon={<Icon name="cloud"/>} onClick={showSettings}>{dav.message==='待核对'?'同步待核对':dav.message}</Button>}
           {isNative && <Button icon={<Icon name="settings"/>} onClick={showSettings}>设置</Button>}
           <footer className="switcher"><Icon name="database" size={17}/><span>{lib.name}</span>{!isPreview && isNative && <Menu aria-label="管理文献库" items={libraryMenu}/>}</footer>
         </SidebarFooter>
@@ -938,7 +944,7 @@ function Cover({paper}:{paper:Paper}) {
     observer.observe(ref.current!)
     return ()=>observer.disconnect()
   },[paper.id,paper.pages])
-  return <div ref={ref} className="cover" data-metadata={!paper.pages}>{src?<img alt="" src={'data:image/jpeg;base64,'+src}/>:<><Icon name="doc" size={36}/>{!paper.pages&&<small>暂无 PDF</small>}</>}</div>
+  return <div ref={ref} className="cover" data-metadata={!paper.pages}>{src?<img alt="" src={'data:image/jpeg;base64,'+src}/>:<><Icon name="doc" size={36}/>{!paper.pages&&<small>{paper.pendingPDF?'PDF 待传':'暂无 PDF'}</small>}</>}</div>
 }
 
 function Details({paper,lib,onClose,onCopy,onRead,onAction,onSource,saveDraft,manager,jump,run,busy,notify,onVersion,locate}:{
@@ -991,7 +997,7 @@ function Details({paper,lib,onClose,onCopy,onRead,onAction,onSource,saveDraft,ma
     <button className="key" title="复制引用键" aria-label={'复制引用键 '+paper.key} onClick={onCopy}><span>{paper.key}</span><Icon name="copy" size={15}/></button>
     {paper.originalKey&&paper.originalKey!==paper.key&&<p className="original-key">原键 · <code>{paper.originalKey}</code></p>}
     {!isPreview && <Suggestions paper={paper} manager={manager} jump={jump} locate={locate} run={run} disabled={dirty||busy}/>}
-    {!isPreview && !paper.pages && <button className="attachment" type="button" onClick={()=>onAction('attachReference')}><Icon name="add" size={15}/><span>选择本地 PDF</span><Icon name="arrow" size={14}/></button>}
+    {!isPreview && !paper.pages && <button className="attachment" type="button" onClick={()=>onAction('attachReference')}><Icon name="add" size={15}/><span>{paper.pendingPDF?'PDF 待传 · 选择原件':'选择本地 PDF'}</span><Icon name="arrow" size={14}/></button>}
     {!isPreview && !!paper.pages && <button className="attachment" type="button" onClick={onVersion}><Icon name="versions" size={16}/><span>添加新版本</span><Icon name="plus" size={14}/></button>}
     {paper.versions?.map(id=>{
       const peer=lib.papers.find(p=>p.id===id&&!p.trashed)

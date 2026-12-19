@@ -11,6 +11,10 @@ agent_sources=(mac/Index.swift mac/Agent.swift mac/AgentChanges.swift mac/Eviden
 if [[ "${REFSHELF_AGENT:-1}" == 0 && ("${1:-}" == agent || "${1:-}" == import) ]]; then
   echo "该检查需要启用 Agent 兼容构建。" >&2
   exit 2
+elif [[ "${1:-}" == sync || "${1:-}" == library-sync || "${1:-}" == attachment-sync || "${1:-}" == webdav-sync ]]; then
+  flags+=(-D IMPORT_CHECK)
+  if [[ "$1" == webdav-sync ]]; then flags+=(-D WEBDAV_CHECK); fi
+  sources+=(mac/Index.swift scripts/SyncCheck.swift)
 elif [[ "${1:-}" == metadata ]]; then
   flags+=(-D IMPORT_CHECK)
   sources+=(scripts/MetadataCheck.swift)
@@ -30,5 +34,12 @@ elif [[ "${1:-}" == agent ]]; then
 elif [[ "${1:-}" == layout ]]; then
   sources=(mac/Index.swift mac/Evidence.swift scripts/LayoutCheck.swift)
 fi
-swiftc "${flags[@]}" -target "$(uname -m)-apple-macos26.0" -module-cache-path build/cache mac/Library.swift mac/ReferenceStore.swift mac/Import.swift mac/Lookup.swift "${sources[@]}" -o "$work/check"
-"$work/check" "$input"
+swiftc "${flags[@]}" -target "$(uname -m)-apple-macos26.0" -module-cache-path build/cache mac/Library.swift mac/LibrarySync.swift mac/SyncTransfer.swift mac/WebDAV.swift mac/ReferenceStore.swift mac/Import.swift mac/Lookup.swift "${sources[@]}" -o "$work/check"
+if [[ "${1:-}" == sync || "${1:-}" == library-sync || "${1:-}" == attachment-sync || "${1:-}" == webdav-sync ]]; then
+  options=(--offline --locked --manifest-path windows/rust/Cargo.toml --test sync)
+  if [[ "${REFSHELF_AGENT:-1}" == 0 ]]; then options+=(--no-default-features); fi
+  cargo test "${options[@]}" --no-run --message-format=json > "$work/cargo.jsonl"
+  node scripts/sync-check.mjs "$work" "$1"
+else
+  "$work/check" "$input"
+fi

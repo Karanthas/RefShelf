@@ -167,6 +167,7 @@ struct ImportPDF {
 // The app serializes access to this connection, including each page of background work.
 final class Library {
     let root: URL
+    let openedIdentity: String?
     let libraryID = UUID().uuidString
     var generation = ""
     private let db: OpaquePointer
@@ -176,6 +177,9 @@ final class Library {
     private var verified: [String: Date] = [:]
     private var failedImports: [String: (url: URL, project: String?, versionOf: String?)] = [:]
     private var newPDFs = Set<String>()
+    private var pendingSync: SyncTicket?
+    var pendingLibrarySync: LibrarySyncTicket?
+    var knownDAVPDFs = Set<String>()
 
     // SQLite NOFOLLOW rejects even system aliases such as /var -> /private/var.
     static func directory(_ url: URL) throws -> URL {
@@ -217,6 +221,7 @@ final class Library {
             throw Problem("无法打开文献库，请检查文件和读写权限。")
         }
         db = handle
+        openedIdentity = try? LibraryLocation.libraryIdentity(self.root)
         sqlite3_busy_timeout(db, inspecting ? 0 : 3000)
         try run("PRAGMA trusted_schema = OFF")
         try run("PRAGMA foreign_keys = ON")
@@ -256,9 +261,7 @@ final class Library {
         }
         if try run("SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('reference_queue','metadata_batches')").count != 2 {
             if version == 1, try !run("SELECT 1 FROM papers LIMIT 1").isEmpty {
-                // Immutable PDFs are unchanged. Keep a standalone pre-upgrade SQLite snapshot beside the database.
-                let backup = self.root.appendingPathComponent("library.sqlite-before-import-" + UUID().uuidString)
-                try run("VACUUM INTO ?", [backup.path])
+                try snapshotBeforeUpgrade("import")
             }
             try run("BEGIN IMMEDIATE")
             do {
@@ -293,6 +296,11 @@ final class Library {
     }
 
     deinit { sqlite3_close(db) }
+
+    func snapshotBeforeUpgrade(_ feature: String) throws {
+        let backup = root.appendingPathComponent("library.sqlite-before-\(feature)-" + UUID().uuidString)
+        try run("VACUUM INTO ?", [backup.path])
+    }
 
     private var databaseError: Problem {
         Problem("文献库读写失败 · " + String(cString: sqlite3_errmsg(db)))
@@ -435,6 +443,10 @@ final class Library {
         let projects = try run("SELECT name FROM projects ORDER BY name COLLATE NOCASE")
         var result: JSON = ["name": root.lastPathComponent, "papers": papers, "pending": try pendingReferences(),
                             "libraryID": libraryID, "projects": projects.compactMap { $0["name"] as? String }]
+        if let status = try librarySyncStatus(&papers) {
+            result["librarySync"] = status
+            result["papers"] = papers
+        }
         #if DESKTOP_ONLY
         result["agentEnabled"] = false
         #else
@@ -447,11 +459,43 @@ final class Library {
     func addProject(_ name: String) throws {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, !name.contains("\0") else { throw Problem("请填写项目名称") }
+        guard name.unicodeScalars.count <= 1000 else { throw Problem("项目名称不能超过 1000 个字符。") }
         try run("INSERT OR IGNORE INTO projects(name) VALUES (?)", [name])
     }
 
     func encode(_ metadata: JSON) throws -> String {
         String(decoding: try JSONSerialization.data(withJSONObject: metadata), as: UTF8.self)
+    }
+
+    // JSONSerialization bridges true and false to NSNumber as well.
+    func jsonInteger(_ value: Any?) -> Int? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+        return number as? Int
+    }
+
+    func validateMarks(_ marks: [JSON], hash: String, pages: Int, sharing: Bool = false) throws {
+        func validSegment(_ segment: JSON) -> Bool {
+            guard let page = jsonInteger(segment["page"]), page > 0, page <= pages,
+                  segment["text"] is String, let boxes = segment["boxes"] as? [[NSNumber]] else { return false }
+            return boxes.allSatisfy { values in
+                guard values.count == 4, values.allSatisfy({ CFGetTypeID($0) != CFBooleanGetTypeID() }) else { return false }
+                let box = values.map(\.doubleValue)
+                return box.allSatisfy(\.isFinite) && box[0] >= 0 && box[1] >= 0 &&
+                    box[2] > 0 && box[3] > 0 && box[0] + box[2] <= 1.0001 && box[1] + box[3] <= 1.0001
+            }
+        }
+        var markIDs = Set<String>()
+        for mark in marks {
+            guard let markID = mark["id"] as? String, !markID.isEmpty, markIDs.insert(markID).inserted,
+                  mark["hash"] as? String == hash, mark["note"] is String, mark["translation"] is String,
+                  validSegment(mark), mark["segments"] == nil || (mark["segments"] as? [JSON])?.allSatisfy(validSegment) == true
+            else { throw Problem("批注与附件或页码不匹配") }
+            if sharing {
+                guard Set(mark.keys).isSubset(of: ["id","hash","text","page","boxes","note","translation","segments"]),
+                      (mark["segments"] as? [JSON] ?? []).allSatisfy({ $0.count == 3 })
+                else { throw Problem("批注含有无法共享的字段") }
+            }
+        }
     }
 
     func save(_ proposal: JSON, actor: String = "desktop", partial: Bool = false) throws -> JSON {
@@ -498,21 +542,7 @@ final class Library {
             }
         }
         data["projects"] = Array(Set(projects)).sorted()
-        func validSegment(_ segment: JSON) -> Bool {
-            guard let page = segment["page"] as? Int, page > 0, page <= pages,
-                  segment["text"] is String, let boxes = segment["boxes"] as? [[Double]] else { return false }
-            return boxes.allSatisfy { box in
-                box.count == 4 && box.allSatisfy(\.isFinite) && box[0] >= 0 && box[1] >= 0 &&
-                box[2] > 0 && box[3] > 0 && box[0] + box[2] <= 1.0001 && box[1] + box[3] <= 1.0001
-            }
-        }
-        var markIDs = Set<String>()
-        for mark in marks {
-            guard let markID = mark["id"] as? String, !markID.isEmpty, markIDs.insert(markID).inserted,
-                  mark["hash"] as? String == hash, mark["note"] is String, mark["translation"] is String,
-                  validSegment(mark), mark["segments"] == nil || (mark["segments"] as? [JSON])?.allSatisfy(validSegment) == true
-            else { throw Problem("批注与附件或页码不匹配") }
-        }
+        try validateMarks(marks, hash: hash, pages: pages)
         let rows = try run("""
             UPDATE papers SET data = ?, trashed = ?, actor = ?, version = version + 1
             WHERE id = ? AND version = ? AND hash = ? RETURNING *
@@ -734,6 +764,198 @@ final class Library {
 
     func digest(_ bytes: Data) -> String {
         SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+    }
+
+    // A ticket belongs to this connection only. SQLite stores just the shared ancestor.
+    private struct SyncRevision: Equatable {
+        let number: Int
+        let digest: String
+        static let empty = Self(number: 0, digest: "")
+    }
+
+    private struct SyncTicket {
+        let token = UUID().uuidString
+        let id, key, hash: String
+        let version, pages: Int
+        let directory: URL
+        let identity: String
+        let anchor: SyncRevision
+        var head = SyncRevision.empty
+        var prefix: String { "refshelf-marks-\(id.lowercased())-" }
+        static let limit = 8 * 1024 * 1024
+    }
+
+    private func syncAnchor(_ id: String) throws -> SyncRevision {
+        guard let row = try run("SELECT revision,digest FROM sync_marks WHERE id=?", [id]).first else { return .empty }
+        guard let number = row["revision"] as? Int, number > 0, let digest = row["digest"] as? String
+        else { throw Problem("本机同步记录损坏") }
+        return SyncRevision(number: number, digest: digest)
+    }
+
+    func syncBytes(_ url: URL, limit: Int, range: Range<Int>? = nil) throws -> Data {
+        let fd = open(url.path, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK)
+        guard fd >= 0 else { throw Problem("无法读取共享文件，请检查权限或文件链接。") }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? file.close() }
+        var info = stat(), current = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1,
+              info.st_size > 0, info.st_size <= limit else { throw Problem("文件大小或类型无效，请检查原件和共享目录。") }
+        if let range { try file.seek(toOffset: UInt64(range.lowerBound)) }
+        guard let bytes = try file.read(upToCount: range?.count ?? (limit + 1)),
+              bytes.count == (range?.count ?? Int(info.st_size)),
+              lstat(url.path, &current) == 0, info.st_dev == current.st_dev, info.st_ino == current.st_ino,
+              info.st_size == current.st_size, info.st_mtimespec.tv_sec == current.st_mtimespec.tv_sec,
+              info.st_mtimespec.tv_nsec == current.st_mtimespec.tv_nsec
+        else { throw Problem("共享记录必须是 \(limit / 1024 / 1024) MiB 以内的普通文件") }
+        return bytes
+    }
+
+    private func syncHistory(_ ticket: SyncTicket) throws -> (base: [JSON], remote: [JSON], head: SyncRevision) {
+        let folder = ticket.directory
+        let invalid = Problem("共享记录不完整或与本篇不符，请核对目录和历史版本。")
+        guard try LibraryLocation.identity(folder, directory: true) == ticket.identity else { throw invalid }
+        var revisions = [Int]()
+        for name in try fm.contentsOfDirectory(atPath: folder.path) where name.lowercased().hasPrefix(ticket.prefix) {
+            guard let n = Int(name.dropFirst(ticket.prefix.count).dropLast(5)), n > 0, n < Int.max,
+                  name == "\(ticket.prefix)\(n).json" else { throw invalid }
+            if n >= ticket.anchor.number { revisions.append(n) }
+        }
+        var base = [JSON](), remote = [JSON]()
+        var head = SyncRevision.empty
+        for n in revisions.sorted() {
+            let anchored = n == ticket.anchor.number
+            guard n == head.number + 1 || anchored else { throw invalid }
+            let bytes = try syncBytes(folder.appendingPathComponent("\(ticket.prefix)\(n).json"), limit: SyncTicket.limit)
+            let revision = SyncRevision(number: n, digest: digest(bytes))
+            guard let text = String(data: bytes, encoding: .utf8), !bytes.contains(0),
+                  try !run("SELECT 1 WHERE json_valid(?)", [text]).isEmpty,
+                  let record = try JSONSerialization.jsonObject(with: bytes) as? JSON, record.count == 7,
+                  jsonInteger(record["schema"]) == 1, jsonInteger(record["revision"]) == n,
+                  record["id"] as? String == ticket.id, record["hash"] as? String == ticket.hash,
+                  record["key"] as? String == ticket.key, let parent = record["parent"] as? String,
+                  anchored ? revision == ticket.anchor : parent == head.digest,
+                  let marks = record["marks"] as? [JSON] else { throw invalid }
+            try validateMarks(marks, hash: ticket.hash, pages: ticket.pages, sharing: true)
+            if anchored { base = marks }
+            remote = marks
+            head = revision
+        }
+        guard head.number >= ticket.anchor.number else { throw invalid }
+        return (base, remote, head)
+    }
+
+    func cancelSync() { pendingSync = nil; pendingLibrarySync = nil }
+
+    func verifySyncPDF(_ id: String) throws {
+        // A replacement can preserve the modification time used by the reader cache.
+        verified[id] = nil
+        _ = try file(id)
+    }
+
+    func syncOpen(_ args: JSON, directory: URL) throws -> JSON {
+        cancelSync()
+        guard Set(args.keys).isSubset(of: ["op","libraryID","id","hash","version"]),
+              let id = args["id"] as? String, UUID(uuidString: id) != nil else { throw Problem("同步参数无效") }
+        let paper = try metadataDetail(args)
+        guard let version = paper["version"] as? Int, jsonInteger(args["version"]) == version,
+              let hash = paper["hash"] as? String, args["hash"] as? String == hash,
+              let key = paper["key"] as? String, let pages = paper["pages"] as? Int, pages > 0,
+              let marks = paper["marks"] as? [JSON] else { throw Problem("文献已变化，请重新打开。") }
+        try validateMarks(marks, hash: hash, pages: pages, sharing: true)
+        try verifySyncPDF(id)
+        let identity = try LibraryLocation.identity(directory, directory: true)
+        let folder = try Self.directory(directory)
+        var relationship = FileManager.URLRelationship.other
+        try fm.getRelationship(&relationship, ofDirectoryAt: root, toItemAt: folder)
+        guard relationship == .other else { throw Problem("请选择文献库以外的共享目录") }
+        if try run("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='sync_marks'").isEmpty {
+            try snapshotBeforeUpgrade("sync")
+            try run("CREATE TABLE IF NOT EXISTS sync_marks(id TEXT PRIMARY KEY,revision INTEGER NOT NULL,digest TEXT NOT NULL)")
+        }
+        var ticket = SyncTicket(id: id, key: key, hash: hash, version: version, pages: pages,
+                                directory: folder, identity: identity, anchor: try syncAnchor(id))
+        let history = try syncHistory(ticket)
+        ticket.head = history.head
+        pendingSync = ticket
+        return ["ticket": ticket.token, "base": history.base, "remote": history.remote]
+    }
+
+    private func checkSyncTicket(_ ticket: SyncTicket) throws {
+        guard try syncAnchor(ticket.id) == ticket.anchor,
+              try !run("SELECT 1 FROM papers WHERE id=? AND key=? AND hash=? AND version=? AND trashed=0",
+                       [ticket.id, ticket.key, ticket.hash, ticket.version]).isEmpty
+        else { throw Problem("本机文献已变化，请重新同步。") }
+    }
+
+    private func publishMarks(_ marks: [JSON], _ ticket: SyncTicket) throws -> SyncRevision {
+        let n = ticket.head.number + 1
+        let record: JSON = ["schema": 1, "id": ticket.id, "key": ticket.key, "hash": ticket.hash,
+                            "revision": n, "parent": ticket.head.digest, "marks": marks]
+        let bytes = try JSONSerialization.data(withJSONObject: record)
+        guard bytes.count <= SyncTicket.limit else { throw Problem("本篇批注超过 8 MiB，无法共享。") }
+        try publishSync(bytes, directory: ticket.directory, identity: ticket.identity, name: "\(ticket.prefix)\(n).json") {
+            try checkSyncTicket(ticket)
+        }
+        return SyncRevision(number: n, digest: digest(bytes))
+    }
+
+    func publishSync(_ bytes: Data, directory: URL, identity: String, name: String,
+                     replacingBadPart: String? = nil, check: () throws -> Void) throws {
+        let folder = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY)
+        guard folder >= 0 else { throw Problem("共享目录不可用") }
+        defer { close(folder) }
+        guard try LibraryLocation.identity(directory, directory: true) == identity
+        else { throw Problem("共享目录已变化，请重新选择。") }
+        let temporary = ".refshelf-" + UUID().uuidString + ".tmp"
+        let fd = openat(folder, temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { throw Problem("无法写入共享目录") }
+        defer { unlinkat(folder, temporary, 0) }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        try file.write(contentsOf: bytes)
+        try file.synchronize()
+        try file.close()
+        try check()
+        if let replacingBadPart {
+            guard name.hasSuffix(".part"), try LibraryLocation.identity(directory, directory: true) == identity,
+                  try LibraryLocation.identity(directory.appendingPathComponent(name), directory: false) == replacingBadPart,
+                  unlinkat(folder, name, 0) == 0 else { throw staleLibrary }
+        }
+        guard try LibraryLocation.identity(directory, directory: true) == identity,
+              renameatx_np(folder, temporary, folder, name, UInt32(RENAME_EXCL)) == 0
+        else { throw Problem("无法独占写入共享记录，请检查目录或重新同步。") }
+    }
+
+    func syncCommit(_ args: JSON) throws -> JSON {
+        let stale = Problem("文献或共享目录已变化，请重新同步。")
+        let request = pendingSync
+        cancelSync()
+        guard let ticket = request, args["ticket"] as? String == ticket.token, args["libraryID"] as? String == libraryID,
+              Set(args.keys).isSubset(of: ["op","libraryID","ticket","marks"]), let marks = args["marks"] as? [JSON]
+        else { throw stale }
+        try validateMarks(marks, hash: ticket.hash, pages: ticket.pages, sharing: true)
+        try checkSyncTicket(ticket)
+        try verifySyncPDF(ticket.id)
+        let history = try syncHistory(ticket)
+        guard history.head == ticket.head, let local = try load(ticket.id)["marks"] as? [JSON] else { throw stale }
+        let changed = !(marks as NSArray).isEqual(to: local)
+        let published = !(marks as NSArray).isEqual(to: history.remote)
+        let head = try published ? publishMarks(marks, ticket) : ticket.head
+        try run("BEGIN IMMEDIATE")
+        do {
+            try checkSyncTicket(ticket)
+            if changed {
+                let data = String(decoding: try JSONSerialization.data(withJSONObject: marks), as: UTF8.self)
+                try run("""
+                    UPDATE papers SET data=json_set(data,'$.marks',json(?)),version=version+1,actor='desktop:sync'
+                    WHERE id=?
+                    """, [data, ticket.id])
+            }
+            if head != ticket.anchor {
+                try run("INSERT OR REPLACE INTO sync_marks(id,revision,digest) VALUES(?,?,?)", [ticket.id, head.number, head.digest])
+            }
+            try run("COMMIT")
+        } catch { _ = try? run("ROLLBACK"); throw error }
+        return ["changed": changed, "published": published]
     }
 
     func readImportSource(_ url: URL) throws -> Data {
@@ -959,6 +1181,7 @@ final class Library {
     func insertPDF(_ pdf: ImportPDF, id: String, actor: String, versionOf: String? = nil) throws {
         guard UUID(uuidString: id) != nil, pdf.pages > 0, digest(pdf.bytes) == pdf.hash,
               !actor.isEmpty, !actor.contains("\0") else { throw Problem("PDF 导入数据无效") }
+        try checkPendingHash(pdf.hash, for: id)
         guard try run("SELECT 1 FROM papers WHERE hash = ? OR id = ?", [pdf.hash, id]).isEmpty else {
             throw Problem("这篇文献已在文献库中")
         }
@@ -1097,6 +1320,7 @@ final class Library {
 
     static func restore(from source: URL, to destination: URL) throws {
         let fm = FileManager.default
+        _ = try LibraryLocation.identity(source, directory: true)
         let backup = try directory(source)
         let parent = try directory(destination.deletingLastPathComponent())
         guard !fm.fileExists(atPath: destination.path) else { throw Problem("请选择新目录恢复文献库") }
@@ -1115,7 +1339,7 @@ final class Library {
                 let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
                 defer { try? handle.close() }
                 var opened = stat(), current = stat()
-                guard fstat(descriptor, &opened) == 0, opened.st_mode & S_IFMT == S_IFREG,
+                guard fstat(descriptor, &opened) == 0, opened.st_mode & S_IFMT == S_IFREG, opened.st_nlink == 1,
                       lstat(input.path, &current) == 0,
                       current.st_dev == opened.st_dev, current.st_ino == opened.st_ino else {
                     throw Problem("备份包含无效文件")
@@ -1141,7 +1365,7 @@ final class Library {
             try copyRegular(backup.appendingPathComponent("library.sqlite"), database)
             let restored = try Library(root: staging, validatingBackup: true)
             _ = try restored.snapshot()
-            let rows = try restored.run("SELECT id,hash FROM papers WHERE pages != 0 OR hash != ('ref:' || id)")
+            let rows = try restored.run("SELECT id,hash,pages FROM papers WHERE pages != 0 OR hash != ('ref:' || id)")
             let sourceFiles = backup.appendingPathComponent("files", isDirectory: true)
             var directoryStat = stat()
             guard lstat(sourceFiles.path, &directoryStat) == 0,
@@ -1155,13 +1379,17 @@ final class Library {
                 let name = id + ".pdf"
                 try copyRegular(sourceFiles.appendingPathComponent(name),
                                 restored.files.appendingPathComponent(name))
-                do { _ = try restored.file(id) }
-                catch { throw Problem("备份附件校验失败") }
+                guard let pages = row["pages"] as? Int, pages > 0, let file = try? restored.file(id),
+                      let pdf = PDFDocument(url: file), !pdf.isLocked, pdf.pageCount == pages
+                else { throw Problem("备份附件校验失败") }
                 return name
             })
             let actual = try Set(fm.contentsOfDirectory(atPath: sourceFiles.path).filter { $0 != ".DS_Store" })
             guard actual == expected else { throw Problem("备份包含未知附件") }
-            try fm.moveItem(at: staging, to: target)
+            try restored.detachSync()
+            guard renamex_np(staging.path, target.path, UInt32(RENAME_EXCL)) == 0 else {
+                throw Problem("无法保存恢复副本，请检查目标位置。")
+            }
         } catch {
             try? fm.removeItem(at: staging)
             throw error

@@ -504,6 +504,26 @@ impl Desktop {
             .context("无法打开文献库，请重新选择或恢复备份")?;
         let id = || args["id"].as_str().context("文献 ID 无效");
         let value = match op {
+            "syncOpen" => {
+                store.cancel_library_sync();
+                store.sync_open(args, || {
+                    choose_folder("选择目录，以明文共享本篇摘录、笔记和译文", true)
+                })?
+            }
+            "syncCommit" => store.sync_commit(args)?,
+            "syncDavStatus" | "syncDavTest" | "syncDavEnable" | "syncDavOpen"
+            | "syncDavDisable" => store.sync_dav(op, args)?,
+            "syncLibraryOpen" => store.sync_library_open(args, || {
+                let title = if args["pdfs"] == true {
+                    "选择可信目录，以明文共享整库题录、批注、人工校对及 PDF 原件"
+                } else {
+                    "选择可信目录，以明文共享整库题录、批注和人工校对"
+                };
+                choose_folder(title, true)
+            })?,
+            "syncPDFStep" => store.sync_pdf_step(args)?,
+            "syncLibraryClose" => store.sync_library_close(args)?,
+            "syncLibraryCommit" => store.sync_library_commit(args)?,
             "storageSize" => json!(storage_size(&store.root)?),
             "copy" => {
                 let text = args["text"].as_str().context("复制内容无效")?;
@@ -580,7 +600,8 @@ impl Desktop {
         if matches!(
             op,
             "pause" | "retry" | "save" | "resolve" | "importPDF" | "attachPDF" | "commitReferences"
-        ) {
+        ) || (op == "syncPDFStep" && value["complete"] == true)
+        {
             self.queue.wake();
         }
         Ok(value)

@@ -66,12 +66,7 @@ func prepareIndex(_ lib: Library) throws {
         """)
     try lib.run("DROP INDEX IF EXISTS index_blocks_search")
     try lib.run("CREATE INDEX IF NOT EXISTS index_pages_status ON index_pages(status)")
-}
-
-private func searchable(_ text: String) -> String {
-    text.precomposedStringWithCompatibilityMapping
-        .folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: .current)
-        .lowercased()
+    try lib.syncCorrectionTriggers()
 }
 
 private func clean(_ text: String) -> String {
@@ -406,6 +401,7 @@ func indexNext(_ lib: Library, preferredID: String?, preferredPage: Int?, onlyID
         // correction ordinals and their replacement one atomic snapshot across processes.
         try lib.run("BEGIN IMMEDIATE")
         do {
+            let wasClean = try lib.cleanBeforeIndexing(id)
             let saved = try lib.run("""
             SELECT c.text,b.raw_text,b.x,b.y,b.w,b.h FROM index_corrections c
             JOIN index_blocks b ON b.id=c.id AND b.page=c.page AND b.ordinal=c.ordinal
@@ -441,6 +437,7 @@ func indexNext(_ lib: Library, preferredID: String?, preferredPage: Int?, onlyID
             let body = blocks.map { searchable($0.correction ?? $0.text) }.joined(separator: " ")
             try lib.run("DELETE FROM index_fts WHERE id=? AND page=?", [id, pageNumber])
             try lib.run("INSERT INTO index_fts(id,page,body) VALUES(?,?,?)", [id, pageNumber, body])
+            try lib.restoreSyncedCorrections(id, page: pageNumber, wasClean: wasClean)
             try lib.run("COMMIT")
         } catch { _ = try? lib.run("ROLLBACK"); throw error }
     } catch {
@@ -672,16 +669,7 @@ func correctIndex(_ lib: Library, id: String, page: Int, index: Int, text: Strin
     else { throw Problem("无法修正这一行") }
     try lib.run("BEGIN IMMEDIATE")
     do {
-        try lib.run("""
-            INSERT INTO index_corrections(id,page,ordinal,text,updated) VALUES(?,?,?,?,?)
-            ON CONFLICT(id,page,ordinal) DO UPDATE SET text=excluded.text,updated=excluded.updated
-            """, [id,page,index,corrected,Date().timeIntervalSince1970])
-        try lib.run("UPDATE index_blocks SET text=?,search=?,words='[]' WHERE id=? AND page=? AND ordinal=?",
-                    [corrected,searchable(corrected),id,page,index])
-        let body = try lib.run("SELECT search FROM index_blocks WHERE id=? AND page=? ORDER BY ordinal", [id,page])
-            .compactMap { $0["search"] as? String }.joined(separator: " ")
-        try lib.run("DELETE FROM index_fts WHERE id=? AND page=?", [id,page])
-        try lib.run("INSERT INTO index_fts(id,page,body) VALUES(?,?,?)", [id,page,body])
+        try lib.writeCorrection(id, page: page, ordinal: index, text: corrected)
         try lib.run("COMMIT")
     } catch { _ = try? lib.run("ROLLBACK"); throw error }
 }

@@ -70,10 +70,13 @@ fn metadata_type(url: &Url) -> Result<&'static str> {
 }
 
 pub(crate) fn curl() -> Result<Command> {
+    #[cfg(not(all(not(windows), debug_assertions)))]
     let mut cmd = Command::new(
         PathBuf::from(std::env::var_os("SystemRoot").context("找不到系统网络组件")?)
             .join("System32/curl.exe"),
     );
+    #[cfg(all(not(windows), debug_assertions))]
+    let mut cmd = Command::new(PathBuf::from("/usr/bin/curl"));
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

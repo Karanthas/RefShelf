@@ -1,4 +1,4 @@
-RefShelf 1.3.0  ·  安装与恢复
+RefShelf 1.4.0  ·  安装与恢复
 
 升级前备份文献库、Preferences、项目书目和 Word 文稿，再退出 RefShelf、旧版程序及所有 Agent。安装包和应用 ZIP 任选一个。
 
@@ -35,6 +35,15 @@ v1.2.1 及更早版本请手动升级。自 v1.2.2 起，启动时会检查 GitH
 默认构建兼容 CLI 和 MCP。纯桌面构建不含 Agent，Mac 使用 REFSHELF_AGENT=0 npm run build。
 Windows PowerShell 先运行 $env:REFSHELF_AGENT="0"，再运行 npm run release:windows。
 
+两台电脑同步（默认关闭）
+每台电脑使用独立本地库，先备份。另一台可用空库接收，或从同一备份恢复副本。
+在「设置」点「文件夹同步」并选同一专用目录。每次需要原件时勾选「含 PDF」。
+要自动同步，请在两端分别点「WebDAV」，填写 HTTPS 专用目录、账号和密码。
+「自动同步 PDF」默认关闭。测试连接后核对范围，点「启用自动同步」。
+应用运行时会重试离线修改。遇到「同步待核对」时选择要保留的内容。
+同步目录内的文献数据和所选 PDF 均为明文，请只允许自己的设备读写。
+要停止自动同步并清除本库凭据，点「WebDAV → 停用并移除凭据」。两端文件保留。
+
 选择或迁移文献库
 首次使用可选默认位置、另选位置新建或打开已有库。「新建空库」不带入原论文。
 在「设置」选「迁移当前库…」。Mac 输入新目录名，Windows 选空目录。
@@ -50,11 +59,13 @@ Windows PowerShell 先运行 $env:REFSHELF_AGENT="0"，再运行 npm run release
    Mac 输入新目录名，Windows 另选一个空目录。校验通过后自动打开副本。
 4. 核对库名，打开一篇论文查看批注。要切回原库，点「打开已有库」选择原目录。
 
+恢复副本保留原键、批注和校对，须重新配对。缺少的 PDF 仍需补齐。
+迁移保留同步进度。新位置需重新授权 WebDAV。同步目录不能代替备份。
 请将工作库放在本机磁盘上。不要直接编辑备份或将工作库放在共享目录。
 Word 稿件、导出的 .bib 和本机自动更新设置需另行保留。副本需重新绑定 .bib。
 
 
-RefShelf 1.3.0  ·  Installation and recovery
+RefShelf 1.4.0  ·  Installation and recovery
 
 Back up the library, Preferences, project bibliographies and Word manuscripts,
 then quit RefShelf, the previous app and every Agent process. Choose one package.
@@ -101,6 +112,19 @@ The default build includes CLI and MCP support. For desktop only, run
 REFSHELF_AGENT=0 npm run build on Mac. In Windows PowerShell, set
 $env:REFSHELF_AGENT="0" before running npm run release:windows.
 
+Sync two computers (off by default)
+Back up first. Keep a separate local library on each computer. On the second
+computer, start with an empty library or restore a copy of the same backup.
+For a manual exchange, select the same private folder under 设置 → 文件夹同步.
+Check 含 PDF each time you want to transfer PDFs.
+For automatic sync, open 设置 → WebDAV on each computer. Enter the dedicated
+HTTPS folder, username and password. 自动同步 PDF is off by default. Choose
+测试连接, check the scope, then choose 启用自动同步. RefShelf retries offline
+changes while running. Open 同步待核对 to resolve competing edits.
+The folder stores records and any shared PDFs in plain text. Restrict access
+to your own devices. 停用并移除凭据 stops WebDAV and removes the credentials
+for this library without deleting local or remote files.
+
 Choose or move a library
 At first launch, accept the default, create an empty library elsewhere or open
 an existing one. To copy your papers and notes, choose 迁移当前库… under 设置. Name a new folder on Mac or pick an empty one on Windows. RefShelf
@@ -121,5 +145,8 @@ Back up and restore (also works for moving a library in older versions)
 4. Check the library name, then open a paper and check its notes. To switch
    back, choose 打开已有库 and select the original working folder.
 
+Restoring a copy keeps keys, annotations and corrections. Pair it again and
+retrieve any missing PDFs. Moving a library keeps its sync history. Authorize
+WebDAV again at the new location. Keep a backup separate from the sync folder.
 Work on a local disk. Keep the backup untouched. Save Word manuscripts and
 exported .bib files separately. Set up automatic exports again in the new copy.

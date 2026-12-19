@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
 import { Button, Checkbox, Spinner } from 'glisse'
 import { call, type Candidate, type Evidence, type Library, type Paper } from './native'
-import { changes, choices, identifier, incomplete, labels, onlineCandidates, type Choice } from './fields'
+import { changes, choices, identifier, incomplete, labels, onlineCandidates, sourceName, type Choice } from './fields'
 import { Icon } from './Icons'
 
 type Job = {
@@ -16,11 +16,6 @@ const describe = (e:unknown) => e instanceof Error ? e.message : String(e)
 const changed = (p:Paper, base:Paper) => p.version!==base.version || p.hash!==base.hash
 const conflict = '条目已变化，请重新核对'
 const failed = (r:Result) => r.status==='failed' || r.status==='conflict'
-const sourceName = (value:string) => ({
-  manual:'手动', cleared:'手动清空', filename:'文件名', ocr:'OCR', bib:'BibTeX', ris:'RIS', web:'网页',
-  'pdf.xmp':'XMP',
-} as Record<string,string>)[value] ?? (value.startsWith('pdf.page') ? 'PDF' : value.startsWith('pdf.') ? 'PDF 属性' : value)
-export {sourceName}
 
 export function useMetadata(lib:Library, refresh:()=>Promise<Library>, notify:(s:string)=>void) {
   const [jobs,setJobs] = useState<Record<string,Job>>({})

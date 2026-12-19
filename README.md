@@ -4,7 +4,7 @@
 
 RefShelf is a local reference manager and PDF reader for macOS and Windows. Save passages from several papers in one project. Each excerpt links back to its page, so you can check the wording before citing the paper in Word or LaTeX.
 
-[Latest public GitHub release](https://github.com/Karanthas/RefShelf/releases/latest) · [What's new in v1.3.0](RELEASE_NOTES_v1.3.0.md) · [Installation and recovery](INSTALL.txt) · [中文快速指南](README.zh-CN.md)
+[Latest public GitHub release](https://github.com/Karanthas/RefShelf/releases/latest) · [What's new in v1.4.0](RELEASE_NOTES_v1.4.0.md) · [Installation and recovery](INSTALL.txt) · [中文快速指南](README.zh-CN.md)
 
 **The app uses Simplified Chinese.** This guide includes the labels you'll see on screen.
 
@@ -14,20 +14,20 @@ RefShelf is a local reference manager and PDF reader for macOS and Windows. Save
 
 In this example, 复制摘录 (Copy excerpts) copies three passages with their sources. Click `\cite` and you get `\cite{Lin2025,Chen2024}` because two passages come from the same paper. The sample translations were entered by hand.
 
-[Install](#install-refshelf) · [First project](#create-a-project-and-import-pdfs) · [Reading](#find-and-annotate-a-passage) · [Word](#cite-in-microsoft-word) · [LaTeX](#keep-a-project-bibliography-up-to-date) · [Backups](#back-up-and-restore-a-library) · [CLI and MCP](#use-the-cli-or-an-mcp-client) · [Development](#development)
+[Install](#install-refshelf) · [First project](#create-a-project-and-import-pdfs) · [Reading](#find-and-annotate-a-passage) · [Word](#cite-in-microsoft-word) · [LaTeX](#keep-a-project-bibliography-up-to-date) · [Sync](#sync-two-computers) · [Backups](#back-up-and-restore-a-library) · [CLI and MCP](#use-the-cli-or-an-mcp-client) · [Development](#development)
 
 ## Install RefShelf
 
 **Before upgrading**, [back up your library](#back-up-and-restore-a-library), save Word documents and external `.bib` files separately, then quit RefShelf and any running Agents. Versions before 1.2.2 require a manual upgrade.
 
-Choose one v1.3.0 file for your computer. Both formats include CLI and MCP support. You can use the desktop app without running an Agent. Published packages are listed on [GitHub Releases](https://github.com/Karanthas/RefShelf/releases).
+Choose one v1.4.0 file for your computer. Both formats include CLI and MCP support. You can use the desktop app without running an Agent. Published packages are listed on [GitHub Releases](https://github.com/Karanthas/RefShelf/releases).
 
 | Computer | Installer | ZIP |
 | --- | --- | --- |
-| Apple Silicon, macOS 26 or later | `RefShelf-1.3.0-macOS-arm64.pkg` | `RefShelf-1.3.0-macOS-arm64.zip` |
-| Windows x64 with [WebView2 Evergreen](https://developer.microsoft.com/microsoft-edge/webview2/#download-section) | `RefShelf-1.3.0-Windows-x64.exe` | `RefShelf-1.3.0-Windows-x64.zip` |
+| Apple Silicon, macOS 26 or later | `RefShelf-1.4.0-macOS-arm64.pkg` | `RefShelf-1.4.0-macOS-arm64.zip` |
+| Windows x64 with [WebView2 Evergreen](https://developer.microsoft.com/microsoft-edge/webview2/#download-section) | `RefShelf-1.4.0-Windows-x64.exe` | `RefShelf-1.4.0-Windows-x64.zip` |
 
-On Mac, open the PKG or extract the ZIP and drag `RefShelf.app` to Applications. Both contain the same app (build 14). The app has an ad hoc signature, the PKG is unsigned and Apple hasn't notarized this build.
+On Mac, open the PKG or extract the ZIP and drag `RefShelf.app` to Applications. Both contain the same app (build 15). The app has an ad hoc signature, the PKG is unsigned and Apple hasn't notarized this build.
 
 On Windows, use the installer for browser capture and links back to PDF pages. For portable use, extract the ZIP to a fresh location, keep the entire `RefShelf` folder and open `RefShelf.exe`. The Windows packages were cross-compiled on macOS and are unsigned. Testing on a Windows PC is still pending.
 
@@ -38,7 +38,7 @@ To check a download, compare its SHA-256 digest with the line for that filename 
 
 The installer defaults to `%LOCALAPPDATA%\Programs\RefShelf Native` and reuses the previous app folder during an upgrade. To move the app, uninstall it first, then choose a new writable empty folder. Choose 仅卸载软件 to keep all libraries, backups and preferences. Open the library in only one version at a time.
 
-To try the new reader on a temporary copy, quit RefShelf and run this in PowerShell with your backup path. Changes to the temporary copy disappear when you close the app. Temporary copies disable app updates, uninstall, automatic bibliography updates and offline pack installation.
+To try the new reader on a temporary copy, quit RefShelf and run this in PowerShell with your backup path. Changes to the temporary copy disappear when you close the app. Temporary copies disable sync, app updates, uninstall, automatic bibliography updates and offline pack installation.
 
 ```powershell
 & "$env:LOCALAPPDATA\Programs\RefShelf Native\RefShelf.exe" --library-copy "C:\Backups\RefShelf"
@@ -224,6 +224,22 @@ Open **…** on a paper and choose 复制引用命令 (Copy citation command). I
 
 Use 导出 BibTeX or 导出 BibLaTeX in the top-right **…** menu to export checked papers. With none checked, you get the current results. A paper's own menu also exports its indexed text as Markdown or JSON. JSON includes page numbers, text blocks and positions. Check `missing` for pending pages and `unavailable` for pages with extraction errors.
 
+## Sync two computers
+
+Sync is off by default. Keep a separate working library on each computer and [make a backup](#back-up-and-restore-a-library) before pairing. Start on the computer with your papers. On the second computer, use an empty library or restore a copy of the same library. Importing the same PDF independently on each computer creates unrelated records.
+
+| What you want to share | Where to start |
+| --- | --- |
+| Highlights, notes and saved translations for one paper | In the reader, choose **高亮与笔记 → 同步**. Select the same private folder on both computers. Both copies need the same record and PDF. |
+| Changes to records, projects, tags, versions, annotations and OCR corrections | In **设置 → 文件夹同步**, choose a private folder outside the library. Review the counts and choose **确认配对**. Check **含 PDF** before each transfer that needs originals. |
+| Automatic library sync through a NAS | On each computer, open **设置 → WebDAV**. Enter the dedicated HTTPS folder, username and password. Select **自动同步 PDF** if needed. Choose **测试连接**, review the destination and scope, then choose **启用自动同步**. |
+
+Use a server with a trusted certificate, Basic authentication and support for conditional file creation (`If-None-Match: *`). Enter the final folder URL without redirects. RefShelf tests it with a temporary file. Credentials are stored for this local library in macOS Keychain or Windows Credential Manager. **The sync folder holds readable records, revision history and any shared PDFs.** Limit access to your own devices and keep a separate backup.
+
+- **Offline changes** stay in the local library. With WebDAV enabled, RefShelf checks again when you reopen the library or reconnect. Use **立即同步** to retry now, **暂停** to pause for this session or **停用并移除凭据** to stop and remove the saved credentials. Local and remote files remain in place.
+- **Competing edits** appear under **同步待核对 → WebDAV → 核对修改**. Compare both versions and choose which to keep. For conflicting annotations, **保留两份** keeps both.
+- **PDFs** transfer in 4 MiB blocks, up to 192 MiB per file. Interrupted transfers resume from verified blocks. If a block goes missing on the server, disable WebDAV on the computer with the original, test the same folder again with **自动同步 PDF** selected, enable sync and retry on the receiving computer.
+
 ## Back up and restore a library
 
 At first launch, choose the default folder, create a library elsewhere or open an existing library. In 设置, choose 迁移当前库… to copy and verify the current library. RefShelf opens the new copy and keeps the original on disk. Each copy keeps its own edits. Reconnect automatic bibliography updates in the new library. To switch back, choose 打开已有库 and select the original folder.
@@ -237,7 +253,9 @@ In v1.1.0 and earlier, click **…** beside the library name and choose 定位�
 
 1. Choose 备份文献库 (Back up library). Save outside the working library, preferably on another disk. Give the folder a new name on Mac or select an empty folder on Windows. 定位最近备份 locates the latest backup on this computer.
 2. Choose 从备份恢复副本 (Restore a copy), also available if the library won't open. Select the backup containing `library.sqlite` and `files`. Choose a new location outside both the library and the backup. Name a new folder on Mac or select another empty folder on Windows.
-3. RefShelf checks the database and PDF hashes before opening the copy. Check the library name and open a paper to verify its notes. If verification fails, keep the backup intact and try another complete snapshot. To switch back, open the original folder using the command in the table.
+3. RefShelf checks the database, PDF hashes and page counts before opening the copy. Check the library name and open a paper to verify its notes. If verification fails, keep the backup intact and try another complete snapshot. To switch back, open the original folder using the command in the table.
+
+A restored copy keeps citation keys, annotations and corrections. Pair it again to sync. PDFs still pending at backup time need to be retrieved separately. Moving a library with **迁移当前库…** keeps its sync history. Authorize WebDAV again at the new location.
 
 Keep the whole backup together. The database contains your references, projects, tags, notes and citation keys. The `files` folder holds the PDFs your annotations point to. Replacing a PDF breaks the hash check. Upgrade snapshots named `library.sqlite-before-import-…` or `library.sqlite-before-metadata-…` contain only the database.
 
@@ -398,10 +416,10 @@ npm run release:windows
 
 The [Windows packaging script](scripts/windows-release.mjs) produces the native installer and ZIP. `npm run check:windows` runs the core Rust tests and the frontend bridge checks. Cross-builds do not launch or verify the Windows executables.
 
-| Target | Output directory for v1.3.0 |
+| Target | Output directory for v1.4.0 |
 | --- | --- |
-| macOS | `build/release/v1.3.0/` |
-| Windows native | `build/release/v1.3.0-windows-native/` |
+| macOS | `build/release/v1.4.0/` |
+| Windows native | `build/release/v1.4.0-windows-native/` |
 
 Each directory contains the installer, app ZIP, connector ZIP, `INSTALL.txt` and `SHA256SUMS.txt`. Both scripts stop if the output directory already exists. Neither publishes to GitHub.
 
@@ -414,6 +432,8 @@ Each directory contains the installer, app ZIP, connector ZIP, `INSTALL.txt` and
 | `npm run check -- agent` | Project access, passage lookup, citations, missing years, import retries, merge and undo with a test approval |
 | `npm run check -- layout` | Reading order, search positions and OCR corrections on a page with native text and two scanned columns |
 | `npm run check -- import` | BibTeX and RIS, mixed identifiers, key conflicts, undo, PDF attachment and retry after reopening |
+| `node scripts/webdav-check.mjs --bridge` | Automatic retries, conflict handling and cancellation with a simulated desktop bridge |
+| `npm run check -- webdav-sync` | Swift and Rust exchange changes and resume PDFs over loopback HTTPS, then restore independent backups. Requires a Mac, cached Cargo dependencies, OpenSSL and a host PDFium build in `REFSHELF_ENGINE_DIR`. |
 | `npm run check -- maintenance` | macOS version checks, installer digests and library removal safeguards using temporary data |
 | `npm run check:bib` | Project file updates, external edits, missing files and changes of destination |
 | `npm run check:word` | Citation groups and styles without Office |

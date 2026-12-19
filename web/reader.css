@@ -228,3 +228,5 @@
   .reader .rd-bar strong { display: none }
   .reader .rd-pages { justify-self: center }
 }
+
+.reader .rd-heading strong { margin-right: auto }

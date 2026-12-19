@@ -2,11 +2,11 @@
 
 # RefShelf 中文快速指南
 
-[English README](README.md) · [v1.3.0 发布说明](RELEASE_NOTES_v1.3.0.md) · [安装与恢复速查](INSTALL.txt) · [备份与恢复](#备份与恢复)
+[English README](README.md) · [v1.4.0 发布说明](RELEASE_NOTES_v1.4.0.md) · [安装与恢复速查](INSTALL.txt) · [双端同步](#双端同步) · [备份与恢复](#备份与恢复)
 
 RefShelf 将文献和笔记保存在本机。你可以在整个文献库中查一句话，点进原页，选中段落写笔记。两个平台都支持先收题录、稍后补 PDF，兼容构建还提供按任务授权的本地工具。
 
-## 安装 v1.3.0
+## 安装 v1.4.0
 
 升级前先[备份文献库](#备份与恢复)，另存偏好设置、外部 `.bib` 和 Word 文稿，退出 RefShelf 及正在运行的 Agent。v1.2.2 起支持检查更新，更早版本请手动升级。
 
@@ -14,8 +14,8 @@ RefShelf 将文献和笔记保存在本机。你可以在整个文献库中查�
 
 | 平台 | 安装包 | ZIP |
 | --- | --- | --- |
-| macOS 26 及以上，Apple Silicon | `RefShelf-1.3.0-macOS-arm64.pkg` | `RefShelf-1.3.0-macOS-arm64.zip` |
-| Windows x64，WebView2 Evergreen | `RefShelf-1.3.0-Windows-x64.exe` | `RefShelf-1.3.0-Windows-x64.zip` |
+| macOS 26 及以上，Apple Silicon | `RefShelf-1.4.0-macOS-arm64.pkg` | `RefShelf-1.4.0-macOS-arm64.zip` |
+| Windows x64，WebView2 Evergreen | `RefShelf-1.4.0-Windows-x64.exe` | `RefShelf-1.4.0-Windows-x64.zip` |
 
 如需校验下载文件，在 Mac 终端输入 `shasum -a 256`，或在 Windows PowerShell 输入 `Get-FileHash -Algorithm SHA256`，后接文件路径。将结果与 `SHA256SUMS.txt` 中同名文件的摘要比对。
 
@@ -43,11 +43,11 @@ Windows x64 原生版需要 WebView2 Evergreen Runtime。向导默认把程序�
 
 若用 Windows v1.1.0 的 Agent 合并过条目，请对照操作记录核实主条目题名、年份等字段。升级不会批量改写历史合并。
 
-Windows v1.3.0 在 macOS 上交叉构建，未签名。WebView2、慢速扫描页、安装器交接和系统回收站操作仍待 Windows 实机验证。
+Windows v1.4.0 在 macOS 上交叉构建，未签名。本版的安装、系统凭据读写和真实 NAS 同步仍待 Windows 实机验证。
 
 ## 在 Mac 上使用
 
-打开 PKG 安装，或解压 ZIP 后把应用拖进「应用程序」。两者包含同一份应用，构建号为 14。应用使用本地临时签名，PKG 未签名，本版未经 Apple 公证。
+打开 PKG 安装，或解压 ZIP 后把应用拖进「应用程序」。两者包含同一份应用，构建号为 15。应用使用本地临时签名，PKG 未签名，本版未经 Apple 公证。
 
 当前构建面向 Apple Silicon 和 macOS 26 或更高版本。如果只有源码，先按下方的[构建步骤](#开发)生成 `build/RefShelf.app`。新用户的默认文献库位于 `~/Library/Application Support/RefShelf/我的文献库`。用过 Paper Reader 的用户可继续使用原位置的文献库和旧的原文链接。
 
@@ -120,17 +120,35 @@ Windows v1.3.0 在 macOS 上交叉构建，未签名。WebView2、慢速扫描�
 
 Mac 版已用 Word 16.85.2 实测中英合引、重开更新和静态副本。Windows 版已包含此功能，尚未在 Windows 桌面 Word 中实测。
 
+## 双端同步
+
+同步默认关闭。两台电脑各用一份本地文献库。先[备份](#备份与恢复)，再从已有文献的一端开始。另一端使用空库接收，或从同一份备份恢复副本。两台电脑各自导入相同的 PDF 会生成不同条目。
+
+| 想同步的内容 | 操作 |
+| --- | --- |
+| 单篇高亮、笔记和已保存译文 | 两端打开同一条目和原件，点「高亮与笔记 → 同步」，选择同一专用文件夹。 |
+| 整库题录、项目、标签、版本、批注和人工校对 | 点「设置 → 文件夹同步」，选择库外的专用目录，核对数量后点「确认配对」。每次需要传原件时，先勾选「含 PDF」。 |
+| 通过 NAS 自动同步整库 | 两端分别打开「设置 → WebDAV」，填写 HTTPS 专用目录、账号和密码。需要原件时勾选「自动同步 PDF」。点「测试连接」，核对目标和范围后点「启用自动同步」。 |
+
+WebDAV 使用系统信任的证书和 Basic 认证。请填写无跳转的最终目录地址。服务器须支持独占创建文件（`If-None-Match: *`）。测试使用临时文件，启用后凭据保存在本机钥匙串或 Windows 凭据管理器中。**同步目录以明文保存文献数据、历史修订和所选 PDF**，请只允许自己的设备读写，并另存独立备份。
+
+- **离线编辑**　改动留在本机。启用 WebDAV 后，重开文献库或恢复联网会自动重试。「立即同步」可手动重试，「暂停」在本次打开期间生效。「停用并移除凭据」会停止本库的自动同步，保留两端文件。
+- **冲突**　点「同步待核对 → WebDAV → 核对修改」，对照本机和共享目录的内容。冲突批注可选「保留两份」。
+- **PDF 续传**　每块 4 MiB，单份上限 192 MiB。中断后从已校验的分块继续。若服务器缺块，在原件端停用 WebDAV，勾选「自动同步 PDF」并重新测试、启用同一目录，再在接收端重试。
+
 ## 备份与恢复
 
 首次使用可确认默认位置、另选位置新建或打开已有库。以后从侧栏「设置」或库名旁的 **… → 存储管理** 查看路径，点「打开文件夹」定位。Mac 也可按 ⌘,。磁盘断开时，接回后点「重试」，或用「重新定位」找到原库。
 
 - **新建空库** 只创建空白库，原库和论文留在原处。
 - **迁移当前库** 会复制题录、托管 PDF、项目、批注、笔记和索引。Mac 输入新目录名，Windows 选择空目录。校验后自动切到新库。「打开原目录」可核对旧副本。它仍占用磁盘空间，之后两份库各自保存改动。
-- **旧版换盘** 先按下面的步骤备份到库外，再恢复到另一空目录。工作库请放在本机磁盘，当前不支持 NAS 同步。
+- **旧版换盘** 先按下面的步骤备份到库外，再恢复到另一空目录。工作库请放在本机磁盘，NAS 只存放同步文件。
 
 1. **创建独立备份**　选「备份文献库」，把快照保存在库外，最好另存到其他磁盘。Mac 输入一个新目录名，Windows 选择一个空目录。「定位最近备份」会显示这台电脑上最近一次保存的备份。
 2. **恢复副本**　选「从备份恢复副本」。上次的库打不开时，启动页也有这个按钮。先选含 `library.sqlite` 和 `files` 的完整备份目录。再在原库和备份以外选择目标，Mac 输入新目录名，Windows 另选一个空目录。
-3. **核对与切换**　数据库和 PDF 校验通过后，RefShelf 自动打开副本。核对左下角库名，打开一篇文献查看批注。若要切回原库，点「打开已有库」并选择原工作目录。校验失败时，保留备份并改选另一份完整快照。
+3. **核对与切换**　数据库、PDF 摘要和页数校验通过后，RefShelf 自动打开副本。核对左下角库名，打开一篇文献查看批注。若要切回原库，点「打开已有库」并选择原工作目录。校验失败时，保留备份并改选另一份完整快照。
+
+恢复副本保留引用键、批注和校对，须重新配对。备份时尚未收到的 PDF 仍需补齐。「迁移当前库」保留同步进度，新位置需要重新授权 WebDAV。
 
 请保留整个备份目录。数据库包含题录、项目、标签、笔记、批注和引用键，`files` 保存托管 PDF。升级产生的 `library.sqlite-before-import-…` 或 `library.sqlite-before-metadata-…` 只包含数据库。原始 PDF 仍在原位置，直接替换托管附件会导致校验失败。
 
@@ -148,7 +166,7 @@ Mac 版已用 Word 16.85.2 实测中英合引、重开更新和静态副本。Wi
 
 `npm run check:word` 检查引文与样式，无须 Office。在 Mac 上打开桌面版 Word 后，`npm run check -- word` 会新建临时样稿，验证保存重开、刷新、光标位置和投稿副本，最后输出样稿目录。
 
-原生包可在 Windows x64 上使用 MSVC、Node.js 24、7-Zip、Bash 和 NSIS 构建，也可在 macOS 上用 LLVM-MinGW 交叉构建。`npm run check:windows` 检查 Rust、前端桥、滚轮定位和划译流程，`npm run release:windows` 调用 `scripts/windows-release.mjs`，输出到 `build/release/v1.3.0-windows-native/`。旧包和已有目录保留，脚本不会发布到 GitHub，也不代表完成 Windows 真机验证。
+原生包可在 Windows x64 上使用 MSVC、Node.js 24、7-Zip、Bash 和 NSIS 构建，也可在 macOS 上用 LLVM-MinGW 交叉构建。`npm run check:windows` 检查 Rust、前端桥、滚轮定位和划译流程，`npm run release:windows` 调用 `scripts/windows-release.mjs`，输出到 `build/release/v1.4.0-windows-native/`。旧包和已有目录保留，脚本不会发布到 GitHub，也不代表完成 Windows 真机验证。
 
 需要 Node 24、npm 和装有 macOS 26 SDK 的 Xcode。在项目根目录运行以下命令。
 
@@ -158,7 +176,9 @@ npm run build
 open "build/RefShelf.app"
 ```
 
-`npm run release` 在 `build/release/v1.3.0/` 生成本地安装包、应用 ZIP、扩展 ZIP、离线指南 `INSTALL.txt` 和校验文件。已有同版本目录时会停止，不会上传到 GitHub。
+`npm run release` 在 `build/release/v1.4.0/` 生成本地安装包、应用 ZIP、扩展 ZIP、离线指南 `INSTALL.txt` 和校验文件。已有同版本目录时会停止，不会上传到 GitHub。
+
+`node scripts/webdav-check.mjs --bridge` 用模拟桌面桥检查重连和取消。`npm run check -- webdav-sync` 在 Mac 上用临时 HTTPS 服务验证 Swift 与 Rust 的双向同步、断点续传和独立恢复。需要已缓存的 Cargo 依赖、OpenSSL 和 `REFSHELF_ENGINE_DIR` 指定的宿主 PDFium。
 
 `npm run check -- maintenance` 用临时库验证 Mac 版的版本判断、安装包校验和卸载保护。
 
@@ -172,4 +192,4 @@ open "build/RefShelf.app"
 
 只有 DOI 相同且格式有效的文献才能合并。点书目详情中的「附件」可打开另一份 PDF 和原批注，搜索旧引用键仍能单独导出。后续有编辑时，撤销会保留人工改动。请求示例和权限表见[本地接口](mac/Contract.md)。
 
-默认不会配置外部客户端。NAS 同步后置。
+默认不会配置外部客户端。

@@ -303,6 +303,7 @@ fn index_page(store: &Store, args: &Value) -> Result<Value> {
         };
         carried.insert(found, saved);
     }
+    store.carry_corrections(id, &hash, page, &incoming, &mut carried)?;
     {
         let error = args
             .get("error")
@@ -627,6 +628,7 @@ pub fn call(store: &Store, op: &str, args: &Value) -> Result<Value> {
         "search" => search(store, args),
         "nextPage" => next_page(store, args),
         "correct" => {
+            store.sync_correction_trigger()?;
             let id = text(args, "id", 64)?;
             let (hash, pages, _) = paper_fields(store, id)?;
             let page = page(args, pages)?;
@@ -836,6 +838,13 @@ fn pdfium() -> Result<&'static pdfium_render::prelude::Pdfium> {
         Ok(engine) => Ok(engine),
         Err(error) => bail!(error.clone()),
     }
+}
+
+pub(crate) fn page_count(bytes: &[u8]) -> Result<i64> {
+    Ok(pdfium()?
+        .load_pdf_from_byte_slice(bytes, None)?
+        .pages()
+        .len() as i64)
 }
 
 fn extract_document_page(

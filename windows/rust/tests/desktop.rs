@@ -1,3 +1,4 @@
+mod common;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use refshelf::{
     Store,
@@ -25,7 +26,7 @@ fn desktop_uses_the_same_attachments_and_isolates_preview() -> anyhow::Result<()
     refshelf::system::save_preferences(&root, &json!({"other": "preserved"}))?;
     app.open_selected(&chosen, "newLibrary", None)?;
     assert_eq!(refshelf::system::preferences(&root)?["other"], "preserved");
-    let pdf = b"%PDF-1.4\n%%EOF";
+    let pdf = common::PDF;
     let row=app.call(&json!({"op":"importPDF","name":"Testing.pdf","pages":1,"bytes":STANDARD.encode(pdf),"thumbnail":"YWJj","metadata":{"title":"Testing"}}))?;
     let id = &row["id"];
     let hash = &row["paper"]["hash"];
@@ -63,13 +64,15 @@ fn desktop_uses_the_same_attachments_and_isolates_preview() -> anyhow::Result<()
     let preview_base = root.join("Preview");
     std::fs::create_dir(&preview_base)?;
     let new_root = preview_base.join("Library");
-    Store::restore(&chosen, &new_root)?;
+    common::restore(&chosen, &new_root)?;
     let mut preview = Desktop::new(preview_base, true, file);
     assert_eq!(
         preview.call(&json!({"op":"storageInfo"}))?["status"],
         "ready"
     );
     for op in [
+        "syncDavTest",
+        "syncDavOpen",
         "wordRead",
         "bibBind",
         "openSource",

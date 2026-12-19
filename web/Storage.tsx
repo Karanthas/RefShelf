@@ -2,13 +2,18 @@ import { useEffect, useRef, useState } from 'react'
 import { Button, Checkbox, Dialog, Glass, Modal, Spinner } from 'glisse'
 import { version } from '../package.json'
 import { Icon } from './Icons'
-import { call, copy, isNative, isPreview, type StorageInfo } from './native'
+import type {DAV} from './webdav'
+import SyncLibrary from './SyncLibrary'
+import { call, copy, isNative, isPreview, type Library, type StorageInfo } from './native'
 import logo from './refshelf.png'
 
 export type StorageAction = 'newLibrary' | 'openLibrary' | 'retryLibrary' | 'migrateLibrary' | 'restore' |
   'showLibrary' | 'showBackup' | 'showPrevious' | 'backup'
 
-export default function Storage({info, open, busy, notice, notify, close, act, run, editing}: {
+export default function Storage({lib, refresh, info, open, busy, notice, notify, close, act, run, editing, dav}: {
+  dav: DAV
+  lib: Library
+  refresh: () => Promise<Library>
   info: StorageInfo
   open: boolean
   busy: string
@@ -151,6 +156,8 @@ export default function Storage({info, open, busy, notice, notify, close, act, r
           <Button icon={<Icon name="folder"/>} disabled={!!busy || isPreview} onClick={()=>act('showLibrary')}>打开文件夹</Button>
           <Button variant="filled" icon={<Icon name="move"/>} disabled={!!busy || isPreview} onClick={()=>act('migrateLibrary')}>迁移当前库…</Button>
         </div>
+        {isNative && !isPreview && lib.libraryID && <SyncLibrary key={lib.libraryID} lib={lib} refresh={refresh}
+          busy={!!busy} editing={editing} dav={dav} run={run} notify={notify}/>}
         {info.previousPath && <button className="storage-previous" title={info.previousPath} disabled={!!busy || isPreview} onClick={()=>act('showPrevious')}>
           <Icon name="open" size={15}/>打开原目录</button>}
       </section>

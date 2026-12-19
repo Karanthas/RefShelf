@@ -6,6 +6,10 @@ export const labels = {
   doi: 'DOI', arxiv: 'arXiv ID', pmid: 'PMID',
 }
 export const fields = Object.keys(labels) as Field[]
+export const sourceName = (value:string) => ({
+  manual:'手动', cleared:'手动清空', filename:'文件名', ocr:'OCR', bib:'BibTeX', ris:'RIS', web:'网页',
+  'pdf.xmp':'XMP',
+} as Record<string,string>)[value] ?? (value.startsWith('pdf.page') ? 'PDF' : value.startsWith('pdf.') ? 'PDF 属性' : value)
 const providers = {arxiv:'arXiv', doi:'Crossref', pmid:'PubMed'}
 export function identifier(p: Paper) {
   for (const provider of ['arxiv','doi','pmid'] as const) {

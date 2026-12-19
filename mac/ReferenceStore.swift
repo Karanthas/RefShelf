@@ -1,6 +1,6 @@
 import Foundation
 
-let referenceFields = ["origin","url","pdfURL","otherURLs","otherPDFURLs","arxiv","pmid","originalKey","referenceID","relatedID",
+let referenceFields = ["origin","url","pdfURL","otherURLs","otherPDFURLs","arxiv","pmid","originalKey","referenceID","relatedID","format",
                        "fieldSources","fieldRevisions","confirmed","evidence","versions"]
 let metadataFields = ["title","authors","year","journal","doi","arxiv","pmid"]
 private let bibliography = ["title","authors","year","journal","doi"]
@@ -361,7 +361,7 @@ extension Library {
         } catch { _ = try? run("ROLLBACK"); throw error }
     }
 
-    func attachReference(_ id: String, version: Int, url: URL, bytes: Data? = nil) throws {
+    func attachReference(_ id: String, version: Int, url: URL, bytes: Data? = nil, synced: Bool = false) throws {
         guard UUID(uuidString:id) != nil else { throw Problem("未找到文献") }
         let data = try bytes ?? readImportSource(url)
         let pdf = try inspectPDF(url, project:nil, bytes:data)
@@ -372,14 +372,35 @@ extension Library {
             guard try run("SELECT 1 FROM papers WHERE hash=?", [pdf.hash]).isEmpty else {
                 throw Problem("相同 PDF 已在库中，保留现有条目")
             }
+            let expected = try expectedAttachment(id, hash: pdf.hash, pages: pdf.pages)
+            guard !synced || expected != nil else { throw staleLibrary }
+            let clean = try synced && cleanBeforeIndexing(id)
+            let marks = expected ?? []
+            let encoded = String(decoding: try JSONSerialization.data(withJSONObject: marks), as: UTF8.self)
             guard try !run("""
-                UPDATE papers SET hash=?,pages=?,source=?,actor='desktop:attach',version=version+1
+                UPDATE papers SET hash=?,pages=?,source=?,data=json_set(data,'$.marks',json(?)),actor='desktop:attach',version=version+1
                 WHERE id=? AND version=? AND pages=0 AND hash=? AND trashed=0 RETURNING id
-                """,[pdf.hash,pdf.pages,url.lastPathComponent,id,version,"ref:" + id]).isEmpty
+                """,[pdf.hash,pdf.pages,url.lastPathComponent,encoded,id,version,"ref:" + id]).isEmpty
             else { throw Problem("文献已变更，请重新打开") }
             try checkFilesDirectory()
-            try data.write(to:file, options:.withoutOverwriting)
-            written = true
+            if clean { try run("DELETE FROM sync_library_dirty WHERE id=?", [id]) }
+            if synced {
+                // A crash may have published this exact file before SQLite committed.
+                var info = stat()
+                if lstat(file.path, &info) == 0 {
+                    let existing = try syncBytes(file, limit: data.count)
+                    guard existing.count == data.count, digest(existing) == pdf.hash else {
+                        throw Problem("已有附件与待收原件不符，已保留现有文件。")
+                    }
+                } else {
+                    guard errno == ENOENT else { throw Problem("无法核对现有附件，请检查权限。") }
+                    try publishSync(data, directory: files, identity: LibraryLocation.identity(files, directory: true),
+                                    name: file.lastPathComponent) {}
+                }
+            } else {
+                try data.write(to: file, options: .withoutOverwriting)
+                written = true
+            }
             try run("COMMIT")
         } catch {
             _ = try? run("ROLLBACK")

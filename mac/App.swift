@@ -201,7 +201,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
 
     func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {}
 
-    private func pick(_ op: String) -> [URL] {
+    private func pick(_ op: String, pdfs: Bool = false) -> [URL] {
         if op == "restore" {
             let source = NSOpenPanel()
             source.canChooseFiles = false
@@ -228,13 +228,20 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
             panel.prompt = books ? "预览书目" : "添加 PDF"
             return panel.runModal() == .OK ? panel.urls : []
         }
-        if op == "import" || op == "openLibrary" {
+        if op == "import" || op == "openLibrary" || op == "syncOpen" || op == "syncLibraryOpen" {
             let panel = NSOpenPanel()
             panel.canChooseFiles = op == "import"
             panel.allowsMultipleSelection = op == "import"
             panel.canChooseDirectories = true
             if op == "import" { panel.allowedContentTypes = [.pdf, .folder] }
             panel.prompt = op == "import" ? "导入" : "打开文献库"
+            if op == "syncOpen" || op == "syncLibraryOpen" {
+                let scope = op == "syncOpen" ? "本篇摘录、笔记和译文" : "整库题录、项目、批注、译文和人工校对" + (pdfs ? "及 PDF 原件" : "")
+                panel.title = "同步" + scope
+                panel.message = scope + "会以明文保存在所选目录，有读取权限的人都能看到。请选择可信目录。"
+                panel.prompt = "选择目录"
+                panel.canCreateDirectories = true
+            }
             return panel.runModal() == .OK ? panel.urls : []
         }
         let panel = NSSavePanel()
@@ -278,6 +285,14 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
         }
         let text = args["text"] as? String ?? ""
         let id = args["id"] as? String ?? ""
+        if op == "syncLibraryClose" {
+            queue.async {
+                if Set(args.keys).isSubset(of: ["op","libraryID","ticket"]), let lib = self.library,
+                   args["libraryID"] as? String == lib.libraryID, let ticket = args["ticket"] as? String,
+                   lib.pendingLibrarySync?.token == ticket { lib.pendingLibrarySync = nil }
+            }
+            return reply(NSNull(), nil)
+        }
         if op == "checkUpdate" {
             Task {
                 do {
@@ -389,6 +404,10 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
             if urls.isEmpty { return reply(NSNull(), nil) }
         case "newLibrary" where args["useDefault"] as? Bool == true:
             urls = [storage.defaultRoot]
+        case "syncOpen", "syncLibraryOpen":
+            queue.async { self.library?.cancelSync() }
+            urls = pick(op, pdfs: args["pdfs"] as? Bool == true)
+            if urls.isEmpty { return reply(NSNull(), nil) }
         case "import", "export", "bibBind", "markdown", "json", "backup", "restore", "newLibrary", "openLibrary", "migrateLibrary":
             urls = pick(op == "import" && args["versionOf"] is String ? "attachReference" : op)
             if urls.isEmpty { return reply(NSNull(), nil) }
@@ -443,6 +462,9 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
             } catch {
                 DispatchQueue.main.async {
                     if changesLibrary { self.switching = false }
+                    if op.hasPrefix("sync") && !(error is Problem) {
+                        return reply(nil, "无法读写共享目录，请检查连接和权限后重试。")
+                    }
                     reply(nil, error.localizedDescription)
                 }
             }
@@ -643,6 +665,18 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
         switch op {
         case "showLibrary": return lib.root
         case "snapshot": return try lib.snapshot()
+        case "syncDavStatus", "syncDavTest", "syncDavEnable", "syncDavOpen", "syncDavDisable":
+            return try lib.syncDAV(op, args)
+        case "syncOpen", "syncLibraryOpen":
+            guard let directory = urls.first else { throw Problem("请选择共享目录") }
+            if op == "syncLibraryOpen" { return try lib.syncLibraryOpen(args, directory: directory) }
+            return try lib.syncOpen(args, directory: directory)
+        case "syncLibraryCommit": return try lib.syncLibraryCommit(args)
+        case "syncPDFStep":
+            let result = try lib.syncPDFStep(args)
+            if lib.pendingLibrarySync?.receiving == true && result["complete"] as? Bool == true { scheduleIndex() }
+            return result
+        case "syncCommit": return try lib.syncCommit(args)
         case "metadataDetail": return try lib.metadataDetail(args)
         case "saveMetadata": return try lib.saveMetadata(args)
         case "undoMetadata": return try lib.undoMetadata(args)

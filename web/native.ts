@@ -47,6 +47,7 @@ export interface Paper {
   pmid?: string
   originalKey?: string
   canUndoImport?: boolean
+  pendingPDF?: boolean
 }
 export interface Reference {
   token: string
@@ -77,6 +78,7 @@ export interface Reference {
 }
 export interface Library {
   libraryID: string
+  librarySync?: {paired:boolean; pending:number; missing:number}
   agentEnabled?: boolean
   undoBatch?: string
   name: string

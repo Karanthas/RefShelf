@@ -222,7 +222,7 @@
           }).then(resolve,reject)
         }
         reject(new Error('桌面操作超时，请核对结果后重试'))
-      }, switching || ['installLocalTranslation','installUpdate','uninstallApp','uninstallLibraries'].includes(op) || /^(word|bib|pick|read|lookup|stage|backup|export|save|import|attach)/.test(op) ? 600000 : 90000)
+      }, switching || ['syncOpen','syncLibraryOpen','syncLibraryCommit','syncPDFStep','installLocalTranslation','installUpdate','uninstallApp','uninstallLibraries'].includes(op) || /^(syncDav|word|bib|pick|read|lookup|stage|backup|export|save|import|attach)/.test(op) ? 600000 : 90000)
       pending.set(id,{resolve,reject,timer,switching,op})
       try {host.postMessage({id,generation,message})}
       catch (e) {pending.delete(id);clearTimeout(timer);reject(e)}

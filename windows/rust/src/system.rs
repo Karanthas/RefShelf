@@ -123,6 +123,15 @@ pub fn storage_size(root: &Path) -> Result<u64> {
 
 #[cfg(windows)]
 pub fn check_space(target: &Path, required: u64) -> Result<()> {
+    ensure!(
+        free_space(target)? >= required,
+        "目标磁盘空间不足，请选择其他目录"
+    );
+    Ok(())
+}
+
+#[cfg(windows)]
+pub(crate) fn free_space(target: &Path) -> Result<u64> {
     use std::{os::windows::ffi::OsStrExt, ptr::null_mut};
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
     let name: Vec<_> = target.as_os_str().encode_wide().chain([0]).collect();
@@ -132,8 +141,7 @@ pub fn check_space(target: &Path, required: u64) -> Result<()> {
         unsafe { GetDiskFreeSpaceExW(name.as_ptr(), &mut available, null_mut(), null_mut()) } != 0,
         "无法检查目标磁盘可用空间"
     );
-    ensure!(available >= required, "目标磁盘空间不足，请选择其他目录");
-    Ok(())
+    Ok(available)
 }
 
 // Agents hold a shared lock only for startup or a single request. Idle MCP
