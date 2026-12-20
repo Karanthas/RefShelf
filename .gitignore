@@ -22,6 +22,7 @@ library.sqlite-*
 /docs/
 /.planning/
 /.omx/
+/操作手册/
 
 # Local settings and signing credentials
 .env
