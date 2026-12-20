@@ -1,44 +1,58 @@
 <img src="web/refshelf.png" width="80" alt="" align="right">
 
-# RefShelf
+# RefShelf v2.0.1
 
-RefShelf is a local reference manager and PDF reader for macOS and Windows. Save passages from several papers in one project. Each excerpt links back to its page, so you can check the wording before citing the paper in Word or LaTeX.
+[简体中文](README.zh-CN.md) · [Build from source](#development) · [Install v1.x](#install-refshelf) · [Import PDFs](#create-a-project-and-import-pdfs) · [Search across papers](#search-across-papers) · [CLI and MCP](#use-the-cli-or-an-mcp-client) · [Word](#cite-in-microsoft-word) · [LaTeX](#keep-a-project-bibliography-up-to-date) · [Sync](#sync-two-computers) · [Backups](#back-up-and-restore-a-library)
 
-[Latest public GitHub release](https://github.com/Karanthas/RefShelf/releases/latest) · [What's new in v1.4.0](RELEASE_NOTES_v1.4.0.md) · [Installation and recovery](INSTALL.txt) · [中文快速指南](README.zh-CN.md)
+RefShelf is a local reference manager and PDF reader for macOS and Windows. Keep excerpts from several papers together in a project, click a page number to check the wording, then insert a citation in Word or copy a `\cite{…}` command for LaTeX.
 
-**The app uses Simplified Chinese.** This guide includes the labels you'll see on screen.
+You can also ask Codex to find passages across papers in a project. You choose which papers it can read and approve the request on your computer. The interface is in Simplified Chinese.
 
-![Three selected excerpts from two sample papers in RefShelf, with page links, translations and notes](assets/project-notes.png)
+> No release packages are available for the v2.0 series yet.
 
-"The effect did not exceed 15 percent." The note flags 15 percent as an upper bound. Click 第 1 页 to check the wording in the PDF.
+## Search across papers
 
-In this example, 复制摘录 (Copy excerpts) copies three passages with their sources. Click `\cite` and you get `\cite{Lin2025,Chen2024}` because two passages come from the same paper. The sample translations were entered by hand.
+Which papers describe what an organization did, and which propose a policy? A search for `accountability` in these two [fictional papers](scripts/research-sample.json) finds both.
 
-[Install](#install-refshelf) · [First project](#create-a-project-and-import-pdfs) · [Reading](#find-and-annotate-a-passage) · [Word](#cite-in-microsoft-word) · [LaTeX](#keep-a-project-bibliography-up-to-date) · [Sync](#sync-two-computers) · [Backups](#back-up-and-restore-a-library) · [CLI and MCP](#use-the-cli-or-an-mcp-client) · [Development](#development)
+| Passage | What you can cite it for |
+| --- | --- |
+| A · The committee retained accountability while the team assumed operational responsibility. | The researchers observed that the committee was accountable and the team did the work. |
+| B · We propose that the board hold accountability. | The authors want the board to be accountable. They don’t say here whether the board adopted their proposal. |
+
+On page 1 of paper A, the sentence below the highlight sets a limit on the finding. “The arrangement was observed in one business unit.” A claim about the whole company would go beyond the evidence.
+
+![RefShelf on Mac showing the highlighted sentence in sample A and the following sentence about one business unit](assets/research-passage.png)
+
+[Try this with your own papers in Codex](#try-it-in-codex) · [Use the command line](#search-from-the-cli)
 
 ## Install RefShelf
 
-**Before upgrading**, [back up your library](#back-up-and-restore-a-library), save Word documents and external `.bib` files separately, then quit RefShelf and any running Agents. Versions before 1.2.2 require a manual upgrade.
+Choose a [v1.x release](https://github.com/Karanthas/RefShelf/releases) for your computer.
 
-Choose one v1.4.0 file for your computer. Both formats include CLI and MCP support. You can use the desktop app without running an Agent. Published packages are listed on [GitHub Releases](https://github.com/Karanthas/RefShelf/releases).
+| Computer | Installation |
+| --- | --- |
+| Apple Silicon Mac running macOS 26 or later | Open the PKG or extract the ZIP and drag `RefShelf.app` to Applications. |
+| Windows x64 with [WebView2 Evergreen](https://developer.microsoft.com/microsoft-edge/webview2/#download-section) | Use the EXE installer to register browser capture and PDF links. For portable use, extract the ZIP to a new location, keep the entire `RefShelf` folder and open `RefShelf.exe`. |
 
-| Computer | Installer | ZIP |
-| --- | --- | --- |
-| Apple Silicon, macOS 26 or later | `RefShelf-1.4.0-macOS-arm64.pkg` | `RefShelf-1.4.0-macOS-arm64.zip` |
-| Windows x64 with [WebView2 Evergreen](https://developer.microsoft.com/microsoft-edge/webview2/#download-section) | `RefShelf-1.4.0-Windows-x64.exe` | `RefShelf-1.4.0-Windows-x64.zip` |
+Before upgrading, [back up your library](#back-up-and-restore-a-library), save Word documents and external `.bib` files separately, then quit RefShelf and any running Agents. Versions before 1.2.2 require a manual upgrade.
 
-On Mac, open the PKG or extract the ZIP and drag `RefShelf.app` to Applications. Both contain the same app (build 15). The app has an ad hoc signature, the PKG is unsigned and Apple hasn't notarized this build.
-
-On Windows, use the installer for browser capture and links back to PDF pages. For portable use, extract the ZIP to a fresh location, keep the entire `RefShelf` folder and open `RefShelf.exe`. The Windows packages were cross-compiled on macOS and are unsigned. Testing on a Windows PC is still pending.
+<details>
+<summary>Verify a download or upgrade an older library</summary>
 
 To check a download, compare its SHA-256 digest with the line for that filename in `SHA256SUMS.txt`. Use `shasum -a 256` on Mac or `Get-FileHash -Algorithm SHA256` in PowerShell followed by the file path.
+
+If you're opening an older library, RefShelf rebuilds its text index in the background. You can read during indexing, though search results may be incomplete.
+
+See the [v1.4.0 release notes](RELEASE_NOTES_v1.4.0.md) for package names and signatures for that release. The [installation and recovery guide](INSTALL.txt) is in Chinese.
+
+</details>
 
 <details>
 <summary>Upgrading RefShelf on Windows</summary>
 
 The installer defaults to `%LOCALAPPDATA%\Programs\RefShelf Native` and reuses the previous app folder during an upgrade. To move the app, uninstall it first, then choose a new writable empty folder. Choose 仅卸载软件 to keep all libraries, backups and preferences. Open the library in only one version at a time.
 
-To try the new reader on a temporary copy, quit RefShelf and run this in PowerShell with your backup path. Changes to the temporary copy disappear when you close the app. Temporary copies disable sync, app updates, uninstall, automatic bibliography updates and offline pack installation.
+To try the reader on a temporary copy, quit RefShelf and run this in PowerShell with your backup path. Changes to the temporary copy disappear when you close the app. Temporary copies disable sync, app updates, uninstall, automatic bibliography updates and offline pack installation.
 
 ```powershell
 & "$env:LOCALAPPDATA\Programs\RefShelf Native\RefShelf.exe" --library-copy "C:\Backups\RefShelf"
@@ -50,15 +64,16 @@ If you used the Windows v1.1.0 Agent to merge records, check the retained titles
 
 </details>
 
-If you're opening an older library, RefShelf rebuilds its text index in the background. You can read during indexing, though search results may be incomplete.
+<details>
+<summary>Updates and removal</summary>
 
-### Updates and removal
+Open 设置 (Settings) or use the library selection screen. RefShelf checks this repository's latest stable GitHub release at startup. It sends no library contents. 检查更新 checks again, including versions you skipped.
 
-Open 设置 (Settings) or use the library selection screen. RefShelf checks this repository’s latest stable GitHub release at startup. It sends no library contents. 检查更新 checks again, including versions you skipped.
-
-- **直接更新** downloads the installer for your platform, checks its SHA-256 digest and opens the system installer. To keep using a portable copy, extract the new ZIP into a fresh folder. **暂不更新** dismisses the prompt for this launch. **跳过此版本** suppresses future automatic prompts for just that version.
-- **卸载…** starts with every library unchecked. Choose **仅卸载软件** to keep all data, or select individual libraries and confirm the paths. Selected libraries, including managed PDFs and notes, go to the system Trash or Recycle Bin. Independent backups and original files outside the library stay in place.
+- 直接更新 downloads the installer for your platform, checks its SHA-256 digest and opens the system installer. To keep using a portable copy, extract the new ZIP into a fresh folder. 暂不更新 dismisses the prompt for this launch. 跳过此版本 suppresses future automatic prompts for just that version.
+- 卸载… starts with every library unchecked. Choose 仅卸载软件 to keep all data, or select individual libraries and confirm the paths. Selected libraries, including managed PDFs and notes, go to the system Trash or Recycle Bin. Independent backups and original files outside the library stay in place.
 - RefShelf lists accessible libraries it can verify from known locations and its opening history. It does not scan your disks. On Windows, libraries on removable drives are excluded. Keep the Windows ZIP folder named `RefShelf` and its contents intact for in-app removal.
+
+</details>
 
 ## Create a project and import PDFs
 
@@ -69,14 +84,17 @@ Open 设置 (Settings) or use the library selection screen. RefShelf checks this
 
 RefShelf compares file contents by SHA-256. Add the same PDF to a second project and both projects share one copy. If different PDFs have the same DOI, RefShelf keeps both and flags the possible duplicate for review.
 
-### Review an import
+<details>
+<summary>Review an import and manage paper versions</summary>
 
 Choose 查看本次导入 to see new and linked records. Click a column heading to sort, drag its divider to resize or double-click to reset. The column menu restores newest-first order and adds DOI, citation key and date. Filter by missing field or pending suggestions.
 
 - A spinner means work is in progress. An exclamation mark opens a review. The circular arrow retries one failed request. A check mark means you confirmed the record.
-- The globe and magnifier queries one row. The selection toolbar shows how many records qualify. Only the identifier goes to arXiv, Crossref (DOI) or PubMed (PMID) when you request a lookup. Importing a PDF, reopening the library and running 重新识别 (local recognition) make no metadata requests.
+- Click the magnifying glass over the globe to look up one paper. The selection toolbar shows how many records qualify. Only the identifier goes to arXiv, Crossref (DOI) or PubMed (PMID) when you request a lookup. Importing a PDF, reopening the library and running 重新识别 (local recognition) make no metadata requests.
 - Review the proposed values and their sources. Select fields and choose 应用 (Apply) or 应用整批 (Apply batch). Manual edits, intentional blanks and confirmed records need an explicit selection. 撤销本次补全 undoes that batch while keeping later edits. In Word, use 刷新全部 (Refresh all).
 - Attach a PDF to a record without one to keep its citation key. Choose 添加新版本 for a different PDF of the same paper. Each linked version has its own key, file and annotations. BibTeX and BibLaTeX retain arXiv version suffixes.
+
+</details>
 
 ### Add papers without a PDF
 
@@ -96,7 +114,8 @@ Check the destination project, select the records you want and click 确认收�
 
 </details>
 
-### Save a page from Chrome or Edge
+<details>
+<summary>Save a page from Chrome or Edge</summary>
 
 1. Open RefShelf once. Extract `RefShelf-Connector-0.4.0.zip` somewhere permanent, or use the [extension](extension/) folder in this repository.
 2. Open `chrome://extensions` or `edge://extensions`, enable Developer mode and choose **Load unpacked**. Select the `extension` folder containing `manifest.json`.
@@ -105,6 +124,8 @@ Check the destination project, select the records you want and click 确认收�
 
 If the page includes a PDF link, the download button in the record's details shows the host. RefShelf requests the file when you click. If the site requires a login or the download fails, you still have the record and source link.
 
+</details>
+
 ## Find and annotate a passage
 
 Choose 全部文献 (All papers) to search the whole library, or select a project to search just its papers. The search covers reference details, citation keys, tags, notes and indexed text. Click a result with a page number to read it in context. Page 1 is the first PDF page, including any cover sheet.
@@ -112,6 +133,17 @@ Choose 全部文献 (All papers) to search the whole library, or select a projec
 Open a paper and press `⌘F` or `Ctrl+F` to search within it. The reader shows up to 500 matches. If a phrase is missing, check indexing progress at the bottom of the sidebar. You can pause indexing there or retry failed pages.
 
 If a quotation runs onto the next page, click 续选 (Continue selection) before selecting the rest. In 批注与笔记 (Annotations and notes), filter by project or search your comments, translations and original text. The chain icon copies a `refshelf://` link to the matching PDF in the current library. When you copy a quotation as Markdown, each page gets its own link.
+
+<details>
+<summary>Project notes and citation keys</summary>
+
+![Three selected excerpts from two sample papers in RefShelf, with page links, translations and notes](assets/project-notes.png)
+
+"The effect did not exceed 15 percent." The note flags 15 percent as an upper bound. Click 第 1 页 to check the wording in the PDF.
+
+In this example, 复制摘录 (Copy excerpts) copies three passages with their sources. Click `\cite` to copy `\cite{Lin2025,Chen2024}` because two passages come from the same paper. The sample translations were entered by hand.
+
+</details>
 
 <details>
 <summary>Organizing papers and resolving conflicting edits</summary>
@@ -142,17 +174,23 @@ Scroll continuously or use the left and right arrows to move by page. Page Up an
 
 </details>
 
-### Scanned pages
+<details>
+<summary>Scanned pages and OCR corrections</summary>
 
 RefShelf uses Apple Vision on Mac and Tesseract on Windows. The Windows packages include English and Simplified Chinese OCR data. If OCR fails on part of a page, you can still search its selectable text and retry the scan.
 
 Choose 框选识别 (Recognize region) and draw a box around the text. Open OCR 校对 (Review OCR) to fix a transcription. Orange underlines mark words to check. RefShelf keeps corrections when it rebuilds the index and leaves the PDF untouched. On a page with multiple columns, check the reading order against the original before quoting it.
 
-### English to Simplified Chinese
+</details>
+
+<details>
+<summary>Translate English to Simplified Chinese</summary>
 
 Select an English passage and press `⌘Return` or `Ctrl+Enter`. Turn on 选中即译 to translate each selection automatically. You can edit or copy the result. Save it to keep the translation beside the original in your notes.
 
-RefShelf uses Apple’s Translation framework on Mac. On Windows, it first checks for a working local translator. If you see **下载离线包** (Download offline pack), click it and confirm the one-time download of about 107 MB. You can cancel and retry from the selection. The [offline pack](windows/rust/README.md#离线功能) includes its own Python runtime. Once installed, it works offline. Selected text stays on your device.
+RefShelf uses Apple's Translation framework on Mac. On Windows, it first checks for a working local translator. If you see 下载离线包 (Download offline pack), click it and confirm the one-time download of about 107 MB. You can cancel and retry from the selection. The [offline pack](windows/rust/README.md#离线功能) includes its own Python runtime. Once installed, it works offline. Selected text stays on your device.
+
+</details>
 
 ## Cite in Microsoft Word
 
@@ -218,11 +256,14 @@ In either case, use the paper's key in your text. For the sample record *Generat
 
 </details>
 
-### Cite a paper or export text
+<details>
+<summary>Cite a paper or export text</summary>
 
 Open **…** on a paper and choose 复制引用命令 (Copy citation command). In project notes, select excerpts and choose 引用键 (Citation keys) or `\cite`. Each paper appears once in the command.
 
 Use 导出 BibTeX or 导出 BibLaTeX in the top-right **…** menu to export checked papers. With none checked, you get the current results. A paper's own menu also exports its indexed text as Markdown or JSON. JSON includes page numbers, text blocks and positions. Check `missing` for pending pages and `unavailable` for pages with extraction errors.
+
+</details>
 
 ## Sync two computers
 
@@ -236,15 +277,18 @@ Sync is off by default. Keep a separate working library on each computer and [ma
 
 Use a server with a trusted certificate, Basic authentication and support for conditional file creation (`If-None-Match: *`). Enter the final folder URL without redirects. RefShelf tests it with a temporary file. Credentials are stored for this local library in macOS Keychain or Windows Credential Manager. **The sync folder holds readable records, revision history and any shared PDFs.** Limit access to your own devices and keep a separate backup.
 
-- **Offline changes** stay in the local library. With WebDAV enabled, RefShelf checks again when you reopen the library or reconnect. Use **立即同步** to retry now, **暂停** to pause for this session or **停用并移除凭据** to stop and remove the saved credentials. Local and remote files remain in place.
-- **Competing edits** appear under **同步待核对 → WebDAV → 核对修改**. Compare both versions and choose which to keep. For conflicting annotations, **保留两份** keeps both.
-- **PDFs** transfer in 4 MiB blocks, up to 192 MiB per file. Interrupted transfers resume from verified blocks. If a block goes missing on the server, disable WebDAV on the computer with the original, test the same folder again with **自动同步 PDF** selected, enable sync and retry on the receiving computer.
+<details>
+<summary>Offline changes, conflicts and interrupted transfers</summary>
+
+- Offline changes stay in the local library. With WebDAV enabled, RefShelf checks again when you reopen the library or reconnect. Use 立即同步 to retry now, 暂停 to pause for this session or 停用并移除凭据 to stop and remove the saved credentials. Local and remote files remain in place.
+- Competing edits appear under 同步待核对 → WebDAV → 核对修改. Compare both versions and choose which to keep. For conflicting annotations, 保留两份 keeps both.
+- PDFs transfer in 4 MiB blocks, up to 192 MiB per file. Interrupted transfers resume from verified blocks. If a block goes missing on the server, disable WebDAV on the computer with the original, test the same folder again with 自动同步 PDF selected, enable sync and retry on the receiving computer.
+
+</details>
 
 ## Back up and restore a library
 
 At first launch, choose the default folder, create a library elsewhere or open an existing library. In 设置, choose 迁移当前库… to copy and verify the current library. RefShelf opens the new copy and keeps the original on disk. Each copy keeps its own edits. Reconnect automatic bibliography updates in the new library. To switch back, choose 打开已有库 and select the original folder.
-
-In v1.1.0 and earlier, click **…** beside the library name and choose 定位当前文献库. To move that library, back it up outside the library and restore to a different empty folder. Keep every working library on a local disk. See [Installation and recovery](INSTALL.txt) for changing the Windows app folder and MCP path.
 
 | Platform | Default library | Open an existing library |
 | --- | --- | --- |
@@ -257,15 +301,65 @@ In v1.1.0 and earlier, click **…** beside the library name and choose 定位�
 
 A restored copy keeps citation keys, annotations and corrections. Pair it again to sync. PDFs still pending at backup time need to be retrieved separately. Moving a library with **迁移当前库…** keeps its sync history. Authorize WebDAV again at the new location.
 
+<details>
+<summary>Backup contents, original files and older libraries</summary>
+
 Keep the whole backup together. The database contains your references, projects, tags, notes and citation keys. The `files` folder holds the PDFs your annotations point to. Replacing a PDF breaks the hash check. Upgrade snapshots named `library.sqlite-before-import-…` or `library.sqlite-before-metadata-…` contain only the database.
 
 Save Word documents and exported bibliographies separately. Set up automatic bibliography updates again for the restored library. On Mac, reading positions and zoom levels live in preferences. The Mac app can also reopen a Paper Reader library and handle `paperreader://` links. The Windows system uninstaller keeps your libraries.
 
+In v1.1.0 and earlier, click **…** beside the library name and choose 定位当前文献库. To move that library, back it up outside the library and restore to a different empty folder. Keep every working library on a local disk. See [Installation and recovery](INSTALL.txt) for changing the Windows app folder and MCP path.
+
+</details>
+
 ## Use the CLI or an MCP client
 
-The default compatibility build includes the command-line interface (CLI) and Model Context Protocol (MCP) server. Both use the last library you opened. Add a paper to a project first. You can close the reader, but stay logged in to approve each task on the desktop.
+The default build includes a command-line interface (CLI) and a Model Context Protocol (MCP) server. Both use the last library you opened in RefShelf. Authorize one project at a time. The client needs `metadata` and `evidence` to search across papers.
 
-Each approval covers one project for up to ten minutes. Check the papers and permissions in the dialog before granting access. A client can forward the text it receives to a model.
+### Connect an MCP client
+
+Configure a local stdio server in your client. Pass `--mcp` as a separate argument. Call the `paper` tool with the same JSON objects as the CLI.
+
+| System | Command | Arguments, in order |
+| --- | --- | --- |
+| Mac | `/Applications/RefShelf.app/Contents/MacOS/RefShelf` | `--mcp` |
+| Windows | `C:\Users\Ada\AppData\Local\Programs\RefShelf Native\refshelf-agent.exe` | `--mcp` |
+
+On Mac, if you built from source, use the absolute path to `build/RefShelf.app/Contents/MacOS/RefShelf` in your project. On Windows, replace `Ada` with your account folder or use the full path to `refshelf-agent.exe` in the extracted ZIP.
+
+### Try it in Codex
+
+RefShelf searches the local text index without a model API key. Your MCP client may send passages to a model. Check the project, papers and permissions before approving the request. Access lasts up to ten minutes. The approval dialog can appear even when the main window is closed.
+
+1. [Import a few PDFs into a project](#create-a-project-and-import-pdfs). Check indexing progress at the bottom of the sidebar.
+2. In 设置 (Settings), turn on 跨论文查证 (Search across papers). This option is off by default. Desktop-only builds and preview windows don't show it.
+3. Once the `paper` tool is connected, replace the project name and search terms in this prompt with your own.
+
+```text
+Use only RefShelf's paper tool. In one session, request metadata and evidence
+for the project "AI governance". Use research.search to find accountability
+and responsibility. Follow any nextCursor values and use research.inspect
+to check the surrounding text. Which papers report what people did, and
+which recommend a policy? For each paper, give the exact wording, citation
+key, PDF page and source link. List any gaps in coverage. Finish with end.
+```
+
+<details>
+<summary>Why a paper or phrase might be missing</summary>
+
+The search matches literal text within a single indexed block and ignores case. Use English phrases for English papers, even if you ask the question in another language. A phrase split across blocks can escape the search. This operation doesn't run OCR on demand.
+
+Suppose you approve three papers. Two match and the third has no PDF. On the last page, `truncated` is false because there are no more results. `incomplete` is still true. Look in `gaps` to see which paper you couldn't check.
+
+| State | What to do |
+| --- | --- |
+| `noPdf` | Choose 选择本地 PDF (Choose local PDF) in the record's details to attach a copy. |
+| `partial` | Check the pages still waiting for indexing or OCR. Searchable parts of the paper can still match. |
+| `unindexed` | Check indexing progress. If the reason is `attachment_changed`, restore the original PDF or use 添加新版本 (Add version) to import the replacement. |
+
+If a PDF changes, you still get matches from the other papers. An old evidence ID returns `stale_evidence` if the file or the matched text has changed. Run the search again. On Windows, if two sections share a page and RefShelf can't locate the heading, it leaves the section name blank and keeps the passage and link. For uncorrected low-confidence text, the link opens the page without a highlight.
+
+</details>
 
 ### Mac CLI
 
@@ -290,7 +384,27 @@ $root = Join-Path $env:LOCALAPPDATA 'Programs\RefShelf Native'
 & "$root\refshelf-agent.exe" --cli
 ```
 
-### Read a paper from the CLI
+### Search from the CLI
+
+Turn on 跨论文查证 in 设置. Keep the same process open and send one JSON object per line. Replace `AI governance` with your project name. After the first line, check the scope and choose 允许本次任务 (Allow this task) before sending the second line.
+
+```jsonl
+{"op":"authorize","project":"AI governance","permissions":["metadata","evidence"]}
+{"op":"research.search","terms":["accountability","responsibility"],"limit":1}
+```
+
+If you get a match, replace `EVIDENCE_ID` with the value of `items[0].evidenceId`. Send the cursor line only if the response contains `nextCursor`, using its value in place of `CURSOR`. Send `end` when you're done.
+
+```jsonl
+{"op":"research.inspect","evidenceId":"EVIDENCE_ID"}
+{"op":"research.search","cursor":"CURSOR"}
+{"op":"end"}
+```
+
+`research.search` selects one passage per paper, favoring blocks that match more distinct terms. `research.inspect` returns the full block plus the preceding and following blocks on the same page, where available. Use `key` for citations and `url` to open the source. The [protocol reference](mac/Contract.md#跨论文查证) covers limits and errors.
+
+<details>
+<summary>Search records, then read or cite a single paper</summary>
 
 Keep the same process open and send one JSON object per line. Replace `Review` with your project name. After the first line, choose 允许本次任务 (Allow this task) in the desktop dialog before sending the search.
 
@@ -309,6 +423,8 @@ Copy an `id` from the returned `items` and replace each occurrence of `PAPER_ID`
 {"op":"end"}
 ```
 
+</details>
+
 <details>
 <summary>Read a section or check for missing pages</summary>
 
@@ -320,22 +436,13 @@ Each hit includes a `refshelf://` link. For uncertain OCR matches, the link open
 
 </details>
 
-### Connect an MCP client
-
-Configure a local stdio server in your client. Pass `--mcp` as a separate argument. Call the `paper` tool with the same JSON objects as the CLI.
-
-| System | Command | Arguments, in order |
-| --- | --- | --- |
-| Mac | `/Applications/RefShelf.app/Contents/MacOS/RefShelf` | `--mcp` |
-| Windows | `C:\Users\Ada\AppData\Local\Programs\RefShelf Native\refshelf-agent.exe` | `--mcp` |
-
-Replace `Ada` with your Windows account folder or use the full path to the Agent in your extracted ZIP.
-
 ### What an approval allows
 
 Include `ids` in `authorize` to limit access to specific papers. Papers added later need a new approval, including PDFs the client just imported. Sending `end` or exiting the process ends the task. RefShelf permissions don't restrict a client's separate access to files on your computer.
 
 To revoke access on Mac, click the book icon in the menu bar. On Windows, choose 结束所有本机授权 (End all local grants) in the library menu to revoke all active sessions.
+
+Turning off 跨论文查证 invalidates research cursors and evidence IDs. To end other permissions granted for the same task, send `end` or revoke the grant.
 
 <details>
 <summary>Permissions and operations</summary>
@@ -344,6 +451,7 @@ To revoke access on Mac, click the book icon in the menu bar. On Windows, choose
 | --- | --- |
 | `metadata` | Search records with `search`, fetch one with `get`, or call `cite` with `key`, `author-year`, `reference`, or `latex` as the style. |
 | `evidence` | List sections, search a paper or section, and read pages or paragraphs with source links. |
+| `metadata` + `evidence` | Search indexed text across approved papers with `research.search` and expand a passage with `research.inspect`. |
 | `fulltext` | Retrieve the paper's indexed Markdown and page data with `fulltext`. |
 | `bib` | Return BibTeX with `export` or `cite`. Pass `"style":"biblatex"` for BibLaTeX. Both return text in `bib`. Only the desktop app can link a project to a file. |
 | `year` | Fill a blank publication year. Supply the record version and a source. |
@@ -378,14 +486,6 @@ To audit or undo a change, approve the original project and the required permiss
 
 Both apps use [Glisse](https://github.com/0kzh/glisse), React and PDF.js. On Mac, a Swift host loads the interface in a WKWebView. The Windows app runs in WebView2. Its Rust desktop host and Agent share SQLite, PDFium and Tesseract.
 
-### Choose a build
-
-The default build preserves CLI and MCP paths, approvals and revocation. The desktop-only build omits the Agent and its menu. Both builds use the same local library, reader and citation tools.
-
-- Mac shell — `REFSHELF_AGENT=0 npm run build`
-- Windows PowerShell — set `$env:REFSHELF_AGENT="0"` before `npm run release:windows`. Use `npm run check:windows:desktop` for the matching checks.
-- Cargo — add `--no-default-features --bin RefShelf` to the native build.
-
 ### Build and open the app
 
 Use Node.js 24, npm and Xcode with the macOS 26 SDK. Run these commands from the project root on an Apple Silicon Mac.
@@ -399,6 +499,17 @@ open "build/RefShelf.app"
 `npm run build` checks TypeScript, builds the interface with Vite and compiles Swift. The [build script](scripts/build.sh) copies dependency licenses to `RefShelf.app/Contents/Resources/Licenses`. For a browser preview, run `npm run dev`. File dialogs and library operations require a desktop host.
 
 Run `npm run release` to create the Mac installer and ZIP. The [packaging script](scripts/release.sh) compares the installed payload with the app in the ZIP.
+
+<details>
+<summary>Build without the Agent</summary>
+
+The desktop-only build omits the Agent and its menu. It uses the same local library, reader and citation tools.
+
+- In a Mac shell, run `REFSHELF_AGENT=0 npm run build`.
+- In Windows PowerShell, set `$env:REFSHELF_AGENT="0"` before `npm run release:windows`. Use `npm run check:windows:desktop` for the matching checks.
+- For Cargo, add `--no-default-features --bin RefShelf` to the native build.
+
+</details>
 
 ### Preview the Windows WebView2 window
 
@@ -416,12 +527,7 @@ npm run release:windows
 
 The [Windows packaging script](scripts/windows-release.mjs) produces the native installer and ZIP. `npm run check:windows` runs the core Rust tests and the frontend bridge checks. Cross-builds do not launch or verify the Windows executables.
 
-| Target | Output directory for v1.4.0 |
-| --- | --- |
-| macOS | `build/release/v1.4.0/` |
-| Windows native | `build/release/v1.4.0-windows-native/` |
-
-Each directory contains the installer, app ZIP, connector ZIP, `INSTALL.txt` and `SHA256SUMS.txt`. Both scripts stop if the output directory already exists. Neither publishes to GitHub.
+Local packages go under `build/release/`. The Mac directory uses the version from `mac/Info.plist`. Windows uses the version from `package.json` and appends `-windows-native`. Both packaging scripts stop if the output directory already exists. They create local files and leave publishing to you.
 
 <details>
 <summary>Choose a check for your change</summary>
@@ -430,6 +536,8 @@ Each directory contains the installer, app ZIP, connector ZIP, `INSTALL.txt` and
 | --- | --- |
 | `npm run check` | Duplicate imports, conflicting edits, stable keys, bilingual bibliography exports, recovery and damaged backups |
 | `npm run check -- agent` | Project access, passage lookup, citations, missing years, import retries, merge and undo with a test approval |
+| `npm run check -- research` | On Mac, check project scope, source links, changed PDFs, pagination and revoked access in a temporary library |
+| `cargo test --locked --manifest-path windows/rust/Cargo.toml --test agent research` | Run the Windows host checks on the same sample, including two sections on one page |
 | `npm run check -- layout` | Reading order, search positions and OCR corrections on a page with native text and two scanned columns |
 | `npm run check -- import` | BibTeX and RIS, mixed identifiers, key conflicts, undo, PDF attachment and retry after reopening |
 | `node scripts/webdav-check.mjs --bridge` | Automatic retries, conflict handling and cancellation with a simulated desktop bridge |
@@ -459,6 +567,7 @@ Each directory contains the installer, app ZIP, connector ZIP, `INSTALL.txt` and
 | [mac/Index.swift](mac/Index.swift) and [mac/Translate.swift](mac/Translate.swift) | PDFKit text extraction, Vision OCR, FTS5 search, and translation |
 | [web/App.tsx](web/App.tsx), [web/Notes.tsx](web/Notes.tsx), and [web/Reader.tsx](web/Reader.tsx) | Library views, PDF rendering, and annotations |
 | [mac/Agent.swift](mac/Agent.swift) and [mac/Transport.swift](mac/Transport.swift) | Task permissions, CLI, and MCP |
+| [mac/Research.swift](mac/Research.swift) and [windows/rust/src/agent/research.rs](windows/rust/src/agent/research.rs) | Cross-paper search, coverage and evidence IDs |
 | [mac/Evidence.swift](mac/Evidence.swift) and [mac/AgentChanges.swift](mac/AgentChanges.swift) | Section lookup, formatted citations, imports, merges, and undo |
 
 </details>

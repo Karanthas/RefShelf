@@ -42,8 +42,18 @@ private struct Anchor {
 }
 
 private struct Results {
-    let hits: [Anchor], limit: Int, coverage: [String:Int], gaps: [JSON]
+    let hits: [Anchor], limit: Int, inScope: Int
+    var matched: Int, gaps: [[String:String]]
     var offset = 0
+
+    var coverage: [String:Int] {
+        var counts = ["inScope":inScope, "complete":inScope - gaps.count, "matchedPapers":matched,
+                      "partial":0, "unindexed":0, "noPdf":0]
+        for gap in gaps {
+            if let state = gap["state"] { counts[state, default:0] += 1 }
+        }
+        return counts
+    }
 }
 
 struct ResearchSession {
@@ -118,18 +128,26 @@ extension Agent {
                     guard !ids.isEmpty else { throw researchAuthorization }
                     result = try candidates(ids.sorted(), terms: terms, needles: needles, limit: limit)
                 }
-                let end = min(result.offset + result.limit, result.hits.count)
                 var items = [JSON]()
-                for hit in result.hits[result.offset..<end] {
+                while result.offset < result.hits.count, items.count < result.limit {
+                    let hit = result.hits[result.offset]
+                    result.offset += 1
+                    // A file can change after ranking, especially between pages.
+                    if var gap = attachmentGap(hit.id, hash:hit.hash) {
+                        gap["key"] = try library.run("SELECT key FROM papers WHERE id=?", [hit.id]).first?["key"] as? String
+                        result.gaps.removeAll { $0["id"] == hit.id }
+                        result.gaps.append(gap)
+                        result.matched -= 1
+                        continue
+                    }
                     let token = "ev_" + UUID().uuidString
                     items.append(try describe(hit, token: token, inspect: false))
                     research.evidence[token] = hit
                 }
                 var page: JSON = ["items": items, "coverage": result.coverage, "gaps": result.gaps,
-                                  "incomplete": !result.gaps.isEmpty, "truncated": end < result.hits.count]
-                if end < result.hits.count {
+                                  "incomplete": !result.gaps.isEmpty, "truncated": result.offset < result.hits.count]
+                if result.offset < result.hits.count {
                     let key = "cursor_" + UUID().uuidString
-                    result.offset = end
                     research.cursors[key] = result
                     page["nextCursor"] = key
                 }
@@ -146,13 +164,19 @@ extension Agent {
         return response
     }
 
+    private func attachmentGap(_ id: String, hash: String) -> [String:String]? {
+        guard !hash.isEmpty, let actual = try? library.attachmentDigest(id) else {
+            return ["id":id, "state":"noPdf"]
+        }
+        return actual == hash ? nil : ["id":id, "state":"unindexed", "reason":"attachment_changed"]
+    }
+
     private func candidates(_ ids: [String], terms: [String], needles: [String], limit: Int) throws -> Results {
         let generation = research.generation
         let hasIndex = try library.run("""
             SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('index_pages','index_blocks','index_corrections')
             """).count == 3
-        var coverage = ["inScope":ids.count, "complete":0, "partial":0, "unindexed":0, "noPdf":0]
-        var gaps: [JSON] = [], hits: [Anchor] = [], ranks: [[Int]] = []
+        var gaps: [[String:String]] = [], hits: [Anchor] = [], ranks: [[Int]] = []
         let mask = needles.indices.map { "(instr(b.search,?)>0)*\(1 << $0)" }.joined(separator: "+")
         for start in stride(from: 0, to: ids.count, by: 32) {
             _ = try researchGrant(generation)
@@ -164,24 +188,22 @@ extension Agent {
             for (i, paper) in papers.enumerated() {
                 guard let id = paper["id"] as? String, let hash = paper["hash"] as? String,
                       let count = paper["pages"] as? Int else { throw unavailable }
-                var state = "noPdf"
-                let file = library.files.appendingPathComponent(id + ".pdf")
-                if count > 0, UUID(uuidString:id) != nil,
-                   (try? file.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile) == true,
-                   FileManager.default.isReadableFile(atPath:file.path) {
-                    state = "unindexed"
-                    if hasIndex, let stats = try library.run("""
-                        SELECT count(*) FILTER(WHERE status='done') AS done,
-                          max(EXISTS(SELECT 1 FROM index_blocks b WHERE b.id=p.id AND b.page=p.page AND trim(b.text)<>'')) AS usable
-                        FROM index_pages p WHERE p.id=? AND hash=? AND version=? AND page BETWEEN 1 AND ?
-                          AND status IN ('done','partial')
-                        """, [id,hash,indexVersion,count]).first, stats["usable"] as? Int == 1 {
-                        state = stats["done"] as? Int == count ? "complete" : "partial"
-                        readable[id] = start + i
-                    }
+                let key = paper["key"] as? String ?? ""
+                if var gap = attachmentGap(id, hash:count > 0 ? hash : "") {
+                    gap["key"] = key
+                    gaps.append(gap)
+                    continue
                 }
-                coverage[state, default:0] += 1
-                if state != "complete" { gaps.append(["id":id, "key":paper["key"] ?? "", "state":state]) }
+                if hasIndex, let stats = try library.run("""
+                    SELECT count(*) FILTER(WHERE status='done') AS done,
+                      max(EXISTS(SELECT 1 FROM index_blocks b WHERE b.id=p.id AND b.page=p.page AND trim(b.text)<>'')) AS usable
+                    FROM index_pages p WHERE p.id=? AND hash=? AND version=? AND page BETWEEN 1 AND ?
+                      AND status IN ('done','partial')
+                    """, [id,hash,indexVersion,count]).first, stats["usable"] as? Int == 1 {
+                    readable[id] = start + i
+                    if stats["done"] as? Int == count { continue }
+                }
+                gaps.append(["id":id, "key":key, "state":readable[id] == nil ? "unindexed" : "partial"])
             }
             if readable.isEmpty { continue }
             let scope = readable.keys.sorted()
@@ -215,8 +237,7 @@ extension Agent {
         let order = try rank(ranks, expires:grant.expires)
         guard order.count == Set(hits.map(\.id)).count, order.allSatisfy(hits.indices.contains),
               Set(order.map { hits[$0].id }).count == order.count else { throw unavailable }
-        coverage["matchedPapers"] = order.count
-        return Results(hits:order.map { hits[$0] }, limit:limit, coverage:coverage, gaps:gaps)
+        return Results(hits:order.map { hits[$0] }, limit:limit, inScope:ids.count, matched:order.count, gaps:gaps)
     }
 
     private func rank(_ rows: [[Int]], expires: Date) throws -> [Int] {
@@ -264,7 +285,7 @@ extension Agent {
         guard let paper = try library.run("""
             SELECT key,pages,json_extract(data,'$.title') AS title FROM papers WHERE id=? AND hash=? AND trashed=0
             """, [hit.id,hit.hash]).first, let pages = paper["pages"] as? Int, hit.page <= pages,
-              (try? library.file(hit.id,verify:inspect)) != nil else { throw stale }
+              !inspect || (try? library.file(hit.id,verify:true)) != nil else { throw stale }
         let rows = try library.run("""
             SELECT b.ordinal,b.text,b.x,b.y,b.w,b.h,b.ocr,b.confidence,c.ordinal AS corrected
             FROM index_blocks b JOIN index_pages p USING(id,page) LEFT JOIN index_corrections c USING(id,page,ordinal)

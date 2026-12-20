@@ -309,6 +309,7 @@ fn merge_plan_apply_and_legacy_keyed_undo_roundtrip() -> anyhow::Result<()> {
 
 #[test]
 fn research_scoped_pages_context_and_disable() -> anyhow::Result<()> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
     use refshelf::{
         attachment::Attachment,
         desktop::{Desktop, validate_link},
@@ -318,11 +319,16 @@ fn research_scoped_pages_context_and_disable() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
     let store = Store::open(&root.path().join("Library"), true)?;
     store.call("project", &json!({"name":"Review"}), "test")?;
-    let sample: Value =
+    let mut sample: Value =
         serde_json::from_str(include_str!("../../../scripts/research-sample.json"))?;
+    sample["A"].as_array_mut().unwrap().extend([
+        json!("Results"),
+        json!("The observed effect was small."),
+        json!("Discussion"),
+        json!("One possible interpretation follows."),
+    ]);
     let mut ids = json!({});
-    for name in ["A", "B", "D"] {
-        let lines = sample[name].as_array().unwrap();
+    let pdf = |lines: &[Value]| -> anyhow::Result<Vec<u8>> {
         let source = std::process::Command::new("node")
             .current_dir(env!("CARGO_MANIFEST_DIR"))
             .args([
@@ -331,15 +337,19 @@ fn research_scoped_pages_context_and_disable() -> anyhow::Result<()> {
                 r#"import {pdf} from '../../scripts/windows-fixture.mjs';
                 const bytes = pdf(process.argv.slice(1).join('\n'))
                 bytes.write('10', bytes.indexOf('16 Tf'))
-                process.stdout.write(bytes.toString('base64'))"#,
+                process.stdout.write(bytes)"#,
             ])
             .args(lines.iter().map(|line| line.as_str().unwrap()))
             .output()?;
         assert!(source.status.success());
+        Ok(source.stdout)
+    };
+    for name in ["A", "B", "D"] {
+        let lines = sample[name].as_array().unwrap();
         let paper = store.call(
             "importPDF",
             &json!({"name":format!("{name}.pdf"), "project":"Review",
-            "bytes":String::from_utf8(source.stdout)?, "pages":1}),
+            "bytes":STANDARD.encode(pdf(lines)?), "pages":1}),
             "test",
         )?;
         ids[name] = paper["id"].clone();
@@ -452,6 +462,84 @@ fn research_scoped_pages_context_and_disable() -> anyhow::Result<()> {
         file.read(&format!("{}/0/4", ticket["token"].as_str().unwrap()))
             .unwrap(),
         b"%PDF"
+    );
+
+    reopened.call(&json!({"op":"researchEnabled","enabled":true}))?;
+    agent.request(&json!({"op":"authorize","project":"Review","permissions":["metadata","evidence"],"ids":[ids["A"],ids["B"]]}))?;
+    let search = |term: &str| json!({"op":"research.search","terms":[term]});
+    let original = agent.request(&search("accountability"))?;
+    let pending = agent.request(
+        &json!({"op":"research.search","terms":["accountability","after correction"],"limit":1}),
+    )?;
+    let b = original["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == ids["B"])
+        .unwrap();
+    std::fs::write(
+        store
+            .root
+            .join("files")
+            .join(format!("{}.pdf", ids["B"].as_str().unwrap())),
+        pdf(&[json!("Freshly changed document")])?,
+    )?;
+    let remaining =
+        agent.request(&json!({"op":"research.search","cursor":pending["nextCursor"]}))?;
+    assert_eq!(remaining["items"], json!([]));
+    assert_eq!(remaining["truncated"], false);
+    assert_eq!(remaining["coverage"]["matchedPapers"], 1);
+    assert_eq!(remaining["gaps"][0]["reason"], "attachment_changed");
+    for (term, matched) in [("Freshly", 0), ("accountability", 1)] {
+        let result = agent.request(&search(term))?;
+        assert_eq!(
+            result["coverage"],
+            json!({"inScope":2,"complete":1,"partial":0,"unindexed":1,"noPdf":0,"matchedPapers":matched})
+        );
+        assert_eq!(result["incomplete"], true);
+        assert_eq!(
+            result["gaps"],
+            json!([{"id":ids["B"],"key":b["key"],"state":"unindexed","reason":"attachment_changed"}])
+        );
+        assert_eq!(result["items"].as_array().unwrap().len(), matched);
+        if matched == 1 {
+            assert_eq!(result["items"][0]["id"], ids["A"]);
+        }
+    }
+    assert!(
+        agent
+            .request(&json!({"op":"research.inspect","evidenceId":b["evidenceId"]}))
+            .unwrap_err()
+            .to_string()
+            .starts_with("stale_evidence")
+    );
+
+    let mut outline = json!({"id":ids["A"],"hash":detail["hash"],"items":[
+        {"title":"Results","path":"Results","page":1,"elementIndex":3},
+        {"title":"Discussion","path":["Discussion"],"page":1}
+    ]});
+    index::call(&store, "indexOutline", &outline)?;
+    for (term, section) in [
+        ("observed effect", "Results"),
+        ("possible interpretation", "Discussion"),
+    ] {
+        let result = agent.request(&search(term))?;
+        let item = &result["items"][0];
+        assert_eq!(item["section"], json!([section]));
+        let expanded =
+            agent.request(&json!({"op":"research.inspect","evidenceId":item["evidenceId"]}))?;
+        assert_eq!(expanded["section"], item["section"]);
+    }
+    outline["items"][1]["title"] = json!("Unlocated heading");
+    index::call(&store, "indexOutline", &outline)?;
+    let uncertain = agent.request(&search("possible interpretation"))?;
+    let item = &uncertain["items"][0];
+    assert_eq!(item["section"], json!([]));
+    assert_eq!(item["text"], sample["A"][6]);
+    assert_eq!(item["page"], 1);
+    assert_eq!(
+        validate_link(item["url"].as_str().unwrap())?["id"],
+        ids["A"]
     );
     Ok(())
 }

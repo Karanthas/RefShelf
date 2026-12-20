@@ -58,6 +58,8 @@ $root = Join-Path $env:LOCALAPPDATA 'Programs\RefShelf Native'
 
 `coverage` 按本次范围在分页前统计。`complete`、`partial`、`unindexed`、`noPdf` 分别表示索引完整、部分可读、无可用索引和缺 PDF，合计为 `inScope`。`matchedPapers` 统计命中篇数。`gaps` 列出未完整检查的文献 ID、引用键和状态。`incomplete` 表示有此类缺口，`truncated` 表示还有下一页。即使已取完所有结果，也不能据此推断缺页中没有相关内容。
 
+若附件摘要与库中记录不符，该篇标为 `unindexed`，缺口原因为 `attachment_changed`。它是否命中尚不确定。续页发现待返回的附件被替换时，也会跳过该篇并更新计数。请恢复原附件，或按新版本收录并完成索引后重查。Windows 无法确认同页章节分界时返回 `section: []`，保留原句、页序和链接。
+
 错误沿用原封装，按消息开头处理。遇到 `research_disabled` 可打开开关，`research_unavailable` 可改用单篇 `evidence`。`authorization_required` 需确认当前库并重新授权。`invalid_cursor` 或 `stale_evidence` 需用原条件重新检索。`invalid_request` 需核对各操作允许的字段与取值。
 
 ## 按章节查证与引用

@@ -6,14 +6,14 @@ private func require(_ condition: @autoclosure () -> Bool, _ message: String) th
     if !condition() { throw Problem("AgentCheck · " + message) }
 }
 
-private func makePDF(_ url: URL, lines: [String], size: CGFloat = 16) throws {
+private func makePDF(_ url: URL, lines: [String], size: CGFloat = 16, y: Int = 650) throws {
     var box = CGRect(x:0,y:0,width:612,height:792)
     guard let pdf = CGContext(url as CFURL, mediaBox:&box, nil) else { throw Problem("无法生成检查 PDF") }
     pdf.beginPDFPage(nil)
     NSGraphicsContext.saveGraphicsState()
     NSGraphicsContext.current = NSGraphicsContext(cgContext:pdf,flipped:false)
     for (i, line) in lines.enumerated() {
-        (line as NSString).draw(at: NSPoint(x:72, y:650 - 50 * i), withAttributes:[.font:NSFont.systemFont(ofSize:size)])
+        (line as NSString).draw(at: NSPoint(x:72, y:y - 50 * i), withAttributes:[.font:NSFont.systemFont(ofSize:size)])
     }
     NSGraphicsContext.restoreGraphicsState()
     pdf.endPDFPage()
@@ -43,7 +43,8 @@ private func researchCheck(_ temp: URL) throws {
     try library.addProject(project)
     for name in ["A","B","D"] {
         let url = temp.appendingPathComponent(name + ".pdf")
-        try makePDF(url,lines:sample[name]!,size:10)
+        // Short samples in the margin would trigger OCR instead of testing the text index.
+        try makePDF(url,lines:sample[name]!,size:10,y:500)
         _ = try library.importPDFs([url],project:project)
     }
     let staged = try library.stageReferences(parseReferences("@article{C,title={Metadata only}}",format:"bib"),project:project)
@@ -117,7 +118,43 @@ private func researchCheck(_ temp: URL) throws {
     let reopened = try Library(root:library.root,create:false)
     let pdf = try reopened.file(ids["A"]!)
     try require(legacy["items"] as? [JSON] != nil && PDFDocument(url:pdf)?.page(at:0) != nil,"停用研究影响基础阅读")
-    print("ResearchCheck passed: scoped pagination, coverage, context, stale evidence, end and disable")
+
+    try storage.setResearchEnabled(true)
+    let a = ids["A"]!, b = ids["B"]!
+    _ = try agent.request([
+        "op":"authorize", "client":"ResearchCheck", "project":project,
+        "ids":[a,b], "permissions":["metadata","evidence"]
+    ]) { $0.ids == Set([a,b]) }
+    let before = try ask(["op":"research.search","terms":["accountability"]])
+    let pending = try ask(["op":"research.search","terms":["accountability","after correction"],"limit":1])
+    guard let old = (before["items"] as? [JSON])?.first(where:{ $0["id"] as? String == b })?["evidenceId"] as? String,
+          let next = pending["nextCursor"] as? String
+    else { throw Problem("AgentCheck · 替换前 B 缺少证据编号") }
+    let target = try library.file(b)
+    let modified = try target.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate!
+    let replacement = temp.appendingPathComponent("replacement.pdf")
+    try makePDF(replacement, lines:["Freshly changed document"], size:10, y:500)
+    try Data(contentsOf:replacement).write(to:target, options:.atomic)
+    try FileManager.default.setAttributes([.modificationDate:modified], ofItemAtPath:target.path)
+    let remaining = try ask(["op":"research.search","cursor":next])
+    try require((remaining["items"] as? [JSON])?.isEmpty == true && remaining["truncated"] as? Bool == false &&
+                (remaining["coverage"] as? [String:Int])?["matchedPapers"] == 1 &&
+                (remaining["gaps"] as? [JSON])?.first?["reason"] as? String == "attachment_changed",
+                "续页未排除被替换的 B")
+    for (term, expected) in [("Freshly", [String]()), ("accountability", [a])] {
+        let result = try ask(["op":"research.search","terms":[term]])
+        let gaps = result["gaps"] as? [JSON]
+        try require(result["coverage"] as? [String:Int] == ["inScope":2, "complete":1, "partial":0,
+                    "unindexed":1, "noPdf":0, "matchedPapers":expected.count] &&
+                    result["incomplete"] as? Bool == true && result["truncated"] as? Bool == false &&
+                    gaps?.count == 1 && gaps?.first?["id"] as? String == b &&
+                    gaps?.first?["state"] as? String == "unindexed" &&
+                    gaps?.first?["reason"] as? String == "attachment_changed" &&
+                    (result["items"] as? [JSON])?.compactMap { $0["id"] as? String } == expected,
+                    "替换 B 后覆盖或命中错误 · " + term)
+    }
+    try expectProblem("stale_evidence") { _ = try ask(["op":"research.inspect","evidenceId":old]) }
+    print("ResearchCheck passed: scope, coverage, context, stale evidence, end, disable and replaced PDF")
 }
 
 @main

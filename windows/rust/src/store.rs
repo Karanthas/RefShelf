@@ -286,20 +286,30 @@ impl Store {
         if hash.is_empty() || paper["pages"].as_i64().unwrap_or(0) < 1 {
             bail!("原件不可用")
         }
-        let files = self.root.join("files");
-        if files.canonicalize()? != files {
-            bail!("附件目录无效")
-        }
-        let path = files.join(format!("{id}.pdf"));
-        let meta = fs::symlink_metadata(&path).context("原件不可用")?;
-        if !meta.file_type().is_file() || meta.len() > MAX_PDF_BYTES as u64 {
-            bail!("原件不可用")
-        }
+        let path = self.pdf_path(id)?;
+        check_pdf_metadata(&fs::symlink_metadata(&path).context("原件不可用")?)?;
         let bytes = fs::read(path)?;
         if sha256(&bytes) != hash {
             bail!("附件已损坏或被替换")
         }
         Ok(bytes)
+    }
+
+    fn pdf_path(&self, id: &str) -> Result<PathBuf> {
+        valid_uuid(id)?;
+        let files = self.root.join("files");
+        if files.canonicalize()? != files {
+            bail!("附件目录无效")
+        }
+        Ok(files.join(format!("{id}.pdf")))
+    }
+
+    #[cfg(feature = "agent")]
+    pub(crate) fn open_pdf(&self, id: &str) -> Result<(fs::File, sync::FileId, fs::Metadata)> {
+        let (file, identity) = sync::open_checked(&self.pdf_path(id)?, false)?;
+        let meta = file.metadata()?;
+        check_pdf_metadata(&meta)?;
+        Ok((file, identity, meta))
     }
 
     fn snapshot(&self) -> Result<Value> {
@@ -1371,7 +1381,14 @@ fn sha256(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-fn matches_hash(file: &fs::File, size: usize, hash: &str) -> Result<bool> {
+fn check_pdf_metadata(meta: &fs::Metadata) -> Result<()> {
+    if !meta.is_file() || meta.len() > MAX_PDF_BYTES as u64 {
+        bail!("原件不可用")
+    }
+    Ok(())
+}
+
+pub(crate) fn matches_hash(file: &fs::File, size: usize, hash: &str) -> Result<bool> {
     use std::io::Read;
     if file.metadata()?.len() != size as u64 {
         return Ok(false);

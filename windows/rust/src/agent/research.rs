@@ -7,7 +7,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     process::{Command, Stdio},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 use uuid::Uuid;
 
@@ -31,9 +31,45 @@ struct Anchor {
 struct Results {
     hits: Vec<Anchor>,
     limit: usize,
-    coverage: Value,
+    in_scope: usize,
+    matched: usize,
     gaps: Vec<Value>,
     offset: usize,
+}
+
+impl Results {
+    fn coverage(&self) -> Value {
+        let count = |state: &str| self.gaps.iter().filter(|gap| gap["state"] == state).count();
+        json!({
+            "inScope":self.in_scope, "complete":self.in_scope - self.gaps.len(),
+            "partial":count("partial"), "unindexed":count("unindexed"),
+            "noPdf":count("noPdf"), "matchedPapers":self.matched
+        })
+    }
+}
+
+#[derive(PartialEq)]
+struct PdfStamp {
+    identity: (u64, u64),
+    len: u64,
+    modified: SystemTime,
+    hash: String,
+}
+
+enum PdfGap {
+    Missing,
+    Changed,
+}
+
+impl PdfGap {
+    fn report(&self, id: &str, key: &str) -> Value {
+        match self {
+            Self::Missing => json!({"id":id,"key":key,"state":"noPdf"}),
+            Self::Changed => {
+                json!({"id":id,"key":key,"state":"unindexed","reason":"attachment_changed"})
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -41,6 +77,7 @@ pub(super) struct ResearchSession {
     generation: Option<String>,
     evidence: HashMap<String, Anchor>,
     cursors: HashMap<String, Results>,
+    verified: HashMap<String, PdfStamp>,
 }
 
 pub fn run_worker() -> Result<()> {
@@ -210,27 +247,78 @@ impl Agent<'_> {
             ids.sort();
             self.candidates(&ids, &terms, &needles, limit)?
         };
-        let end = (result.offset + result.limit).min(result.hits.len());
         let mut items = Vec::new();
-        for hit in &result.hits[result.offset..end] {
+        while result.offset < result.hits.len() && items.len() < result.limit {
+            let hit = &result.hits[result.offset];
+            result.offset += 1;
+            if let Some(gap) = self.pdf_gap(&hit.id, &hit.hash, false)? {
+                // The attachment may have changed since ranking or a previous page.
+                let paper = self.paper(&hit.id)?;
+                let report = gap.report(
+                    &hit.id,
+                    paper["key"].as_str().ok_or_else(|| anyhow!(STALE))?,
+                );
+                if let Some(partial) = result.gaps.iter_mut().find(|g| g["id"] == hit.id) {
+                    *partial = report;
+                } else {
+                    result.gaps.push(report);
+                }
+                result.matched -= 1;
+                continue;
+            }
             let token = format!("ev_{}", Uuid::new_v4());
             items.push(self.describe(hit, &token, false)?);
             self.research.evidence.insert(token, hit.clone());
         }
         let mut output = json!({
             "items":items,
-            "coverage":result.coverage,
+            "coverage":result.coverage(),
             "gaps":result.gaps,
             "incomplete":!result.gaps.is_empty(),
-            "truncated":end < result.hits.len()
+            "truncated":result.offset < result.hits.len()
         });
-        if end < result.hits.len() {
+        if result.offset < result.hits.len() {
             let cursor = format!("cursor_{}", Uuid::new_v4());
-            result.offset = end;
             self.research.cursors.insert(cursor.clone(), result);
             output["nextCursor"] = json!(cursor);
         }
         Ok(output)
+    }
+
+    fn pdf_gap(&mut self, id: &str, hash: &str, force: bool) -> Result<Option<PdfGap>> {
+        let (file, identity, meta) = match self.store.open_pdf(id) {
+            Ok(pdf) => pdf,
+            Err(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                self.research.verified.remove(id);
+                return Ok(Some(PdfGap::Missing));
+            }
+            Err(error) => return Err(error),
+        };
+        let stamp = meta
+            .modified()
+            .ok()
+            .filter(|_| identity.0 != 0 && identity.1 != 0 && !hash.is_empty())
+            .map(|modified| PdfStamp {
+                identity,
+                len: meta.len(),
+                modified,
+                hash: hash.to_owned(),
+            });
+        if !force && stamp.is_some() && self.research.verified.get(id) == stamp.as_ref() {
+            return Ok(None);
+        }
+        self.research.verified.remove(id);
+        if !crate::store::matches_hash(&file, meta.len() as usize, hash)? {
+            return Ok(Some(PdfGap::Changed));
+        }
+        if let Some(stamp) = stamp {
+            self.research.verified.insert(id.to_owned(), stamp);
+        }
+        Ok(None)
     }
 
     fn candidates(
@@ -248,7 +336,6 @@ impl Agent<'_> {
             [],
             |row| row.get(0),
         )?;
-        let (mut complete, mut partial, mut unindexed, mut no_pdf) = (0, 0, 0, 0);
         let mut gaps = Vec::new();
         let mut hits = Vec::new();
         let mut ranks = Vec::new();
@@ -262,35 +349,36 @@ impl Agent<'_> {
                     [id],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )?;
-                let state = if pages == 0 || !attachment_available(store, id) {
-                    no_pdf += 1;
-                    "noPdf"
+                let gap = if pages == 0 {
+                    Some(PdfGap::Missing)
                 } else {
-                    let (done, usable): (i64, bool) = if has_index {
-                        store.db.query_row(
-                            "SELECT count(*) FILTER(WHERE status='done'),
+                    self.pdf_gap(id, &hash, false)?
+                };
+                if let Some(gap) = gap {
+                    gaps.push(gap.report(id, &key));
+                    continue;
+                }
+                let (done, usable): (i64, bool) = if has_index {
+                    store.db.query_row(
+                        "SELECT count(*) FILTER(WHERE status='done'),
                                 coalesce(max(EXISTS(SELECT 1 FROM win_blocks b
                                   WHERE b.id=p.id AND b.page=p.page AND trim(b.text)<>'')),0)
                              FROM win_pages p WHERE p.id=? AND hash=? AND parser>=?
                               AND page BETWEEN 1 AND ? AND status IN ('done','partial')",
-                            params![id, hash, crate::index::VERSION, pages],
-                            |r| Ok((r.get(0)?, r.get(1)?)),
-                        )?
-                    } else {
-                        (0, false)
-                    };
-                    if !usable {
-                        unindexed += 1;
-                        "unindexed"
-                    } else {
-                        readable.push(id);
-                        if done == pages {
-                            complete += 1;
-                            continue;
-                        }
-                        partial += 1;
-                        "partial"
+                        params![id, hash, crate::index::VERSION, pages],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )?
+                } else {
+                    (0, false)
+                };
+                let state = if usable {
+                    readable.push(id);
+                    if done == pages {
+                        continue;
                     }
+                    "partial"
+                } else {
+                    "unindexed"
                 };
                 gaps.push(json!({"id":id,"key":key,"state":state}));
             }
@@ -366,7 +454,8 @@ impl Agent<'_> {
         Ok(Results {
             hits: order.into_iter().map(|index| hits[index].clone()).collect(),
             limit,
-            coverage: json!({"inScope":ids.len(),"complete":complete,"partial":partial,"unindexed":unindexed,"noPdf":no_pdf,"matchedPapers":matched}),
+            in_scope: ids.len(),
+            matched,
             gaps,
             offset: 0,
         })
@@ -434,15 +523,15 @@ impl Agent<'_> {
             .get(token)
             .cloned()
             .ok_or_else(|| anyhow!(STALE))?;
+        if self.pdf_gap(&hit.id, &hit.hash, true)?.is_some() {
+            bail!(STALE)
+        }
         self.describe(&hit, token, true)
     }
 
     fn describe(&self, hit: &Anchor, token: &str, inspect: bool) -> Result<Value> {
-        let paper = self.paper(&hit.id).map_err(|_| anyhow!(STALE))?;
-        if paper["trashed"] != false
-            || paper["hash"] != hit.hash
-            || self.store.pdf(&hit.id).is_err()
-        {
+        let paper = self.paper(&hit.id)?;
+        if paper["trashed"] != false || paper["hash"] != hit.hash {
             bail!(STALE)
         }
         let mut statement = self.store.db.prepare("SELECT b.ordinal,b.text,b.box,b.ocr,b.corrected,b.confidence FROM win_blocks b JOIN win_pages p USING(id,page) WHERE b.id=? AND p.hash=? AND b.page=? AND p.parser>=? AND p.status IN ('done','partial') AND b.ordinal BETWEEN ? AND ? ORDER BY b.ordinal")?;
@@ -481,7 +570,7 @@ impl Agent<'_> {
         } else {
             None
         };
-        let mut result = json!({"evidenceId":token,"id":hit.id,"key":paper["key"],"title":paper["title"],"hash":hit.hash,"page":hit.page,"section":cached_section(self.store,&hit.hash,hit.page),"ocr":row.3!=0,"corrected":row.4!=0,"box":target,"url":link(&paper,hit.page as u32,target)});
+        let mut result = json!({"evidenceId":token,"id":hit.id,"key":paper["key"],"title":paper["title"],"hash":hit.hash,"page":hit.page,"section":cached_section(self.store,hit)?,"ocr":row.3!=0,"corrected":row.4!=0,"box":target,"url":link(&paper,hit.page as u32,target)});
         if inspect {
             result["before"] = json!(
                 rows.iter()
@@ -516,44 +605,67 @@ impl Agent<'_> {
     }
 }
 
-fn attachment_available(store: &crate::Store, id: &str) -> bool {
-    let files = store.root.join("files");
-    let path = files.join(format!("{id}.pdf"));
-    Uuid::parse_str(id).is_ok()
-        && files.canonicalize().is_ok_and(|value| value == files)
-        && std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_file())
-}
-
-fn cached_section(store: &crate::Store, hash: &str, page: i64) -> Value {
+fn cached_section(store: &crate::Store, hit: &Anchor) -> Result<Value> {
     let raw = store
         .db
         .query_row(
             "SELECT value FROM store_settings WHERE key=?",
-            [format!("outline:{hash}")],
+            [format!("outline:{}", hit.hash)],
             |row| row.get::<_, String>(0),
         )
-        .optional()
-        .ok()
-        .flatten();
-    raw.and_then(|value| serde_json::from_str::<Vec<Value>>(&value).ok())
-        .and_then(|items| {
-            items
-                .into_iter()
-                .rfind(|item| item["page"].as_i64().is_some_and(|value| value <= page))
+        .optional()?;
+    let items = raw
+        .and_then(|value| serde_json::from_str::<Vec<Value>>(&value).ok())
+        .unwrap_or_default();
+    let mut section = items
+        .iter()
+        .filter(|item| {
+            item["page"]
+                .as_i64()
+                .is_some_and(|page| page > 0 && page < hit.page)
         })
-        .map(|item| {
-            item["path"]
-                .as_array()
-                .cloned()
-                .map(Value::Array)
-                .unwrap_or_else(|| {
-                    item["path"]
-                        .as_str()
-                        .map(|value| Value::Array(value.split(" > ").map(Value::from).collect()))
-                        .unwrap_or_else(|| json!([]))
-                })
-        })
-        .unwrap_or_else(|| json!([]))
+        .max_by_key(|item| item["page"].as_i64());
+    let mut headings = items
+        .iter()
+        .filter(|item| item["page"] == hit.page)
+        .peekable();
+    if headings.peek().is_some() {
+        let mut statement = store.db.prepare(
+            "SELECT ordinal,text FROM win_blocks WHERE id=? AND page=? ORDER BY ordinal",
+        )?;
+        let mut positions = HashMap::<String, Vec<i64>>::new();
+        let mut rows = statement.query(params![hit.id, hit.page])?;
+        while let Some(row) = rows.next()? {
+            positions
+                .entry(fold(&row.get::<_, String>(1)?))
+                .or_default()
+                .push(row.get(0)?);
+        }
+        let mut previous = -1;
+        for item in headings {
+            let title = fold(item["title"].as_str().unwrap_or_default());
+            let Some(matches) = positions.get(&title) else {
+                return Ok(json!([]));
+            };
+            let start = match item["elementIndex"].as_i64() {
+                Some(index) if matches.contains(&index) => index,
+                _ if matches.len() == 1 => matches[0],
+                _ => return Ok(json!([])),
+            };
+            if title.is_empty() || start <= previous {
+                return Ok(json!([]));
+            }
+            previous = start;
+            if start <= hit.ordinal {
+                section = Some(item);
+            }
+        }
+    }
+    Ok(match section.map(|item| &item["path"]) {
+        Some(Value::Array(path)) => Value::Array(path.clone()),
+        Some(Value::String(path)) => Value::Array(path.split(" > ").map(Value::from).collect()),
+        _ => json!([]),
+    })
 }
 
 fn fingerprint(

@@ -174,7 +174,7 @@ final class Library {
     private let fm = FileManager.default
     var webPreviews = [String: JSON]()
     var files: URL { root.appendingPathComponent("files", isDirectory: true) }
-    private var verified: [String: Date] = [:]
+    private var verified: [String: (stamp: String, digest: String)] = [:]
     private var failedImports: [String: (url: URL, project: String?, versionOf: String?)] = [:]
     private var newPDFs = Set<String>()
     private var pendingSync: SyncTicket?
@@ -998,24 +998,31 @@ final class Library {
         return bytes
     }
 
-    func file(_ id: String, verify: Bool = false) throws -> URL {
-        guard UUID(uuidString: id) != nil,
-              let hash = try run("SELECT hash FROM papers WHERE id = ? AND pages>0", [id]).first?["hash"] as? String
-        else { throw Problem("未找到这篇文献") }
+    func attachmentDigest(_ id: String, verify: Bool = false) throws -> String {
+        guard UUID(uuidString: id) != nil else { throw Problem("未找到这篇文献") }
         try checkFilesDirectory()
         let file = files.appendingPathComponent(id + ".pdf")
-        guard let attributes = try? fm.attributesOfItem(atPath: file.path),
-              attributes[.type] as? FileAttributeType == .typeRegular,
-              let modified = attributes[.modificationDate] as? Date else {
+        var info = stat()
+        guard lstat(file.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              fm.isReadableFile(atPath:file.path) else {
             throw Problem("原件不可用，书目和笔记已保留。请检查访问权限或从备份恢复附件。")
         }
-        if verify || verified[id] != modified {
-            guard try digest(Data(contentsOf: file, options: .mappedIfSafe)) == hash else {
-                throw Problem("附件已被替换，无法核对原页。请恢复原件。")
-            }
-            verified[id] = modified
+        // A replacement can retain mtime. Cache the observed digest, never a verdict about the database.
+        let stamp = "\(info.st_dev):\(info.st_ino):\(info.st_size):" +
+            "\(info.st_mtimespec.tv_sec):\(info.st_mtimespec.tv_nsec):\(info.st_ctimespec.tv_sec):\(info.st_ctimespec.tv_nsec)"
+        if !verify, let cached = verified[id], cached.stamp == stamp { return cached.digest }
+        let hash = try digest(Data(contentsOf:file, options:.mappedIfSafe))
+        verified[id] = (stamp, hash)
+        return hash
+    }
+
+    func file(_ id: String, verify: Bool = false) throws -> URL {
+        guard let hash = try run("SELECT hash FROM papers WHERE id = ? AND pages>0", [id]).first?["hash"] as? String
+        else { throw Problem("未找到这篇文献") }
+        guard try attachmentDigest(id, verify:verify) == hash else {
+            throw Problem("附件已被替换，无法核对原页。请恢复原件。")
         }
-        return file
+        return files.appendingPathComponent(id + ".pdf")
     }
 
     func importPDFs(_ urls: [URL], project: String?, versionOf: String? = nil) throws -> JSON {
