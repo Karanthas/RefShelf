@@ -63,6 +63,10 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
 
     static func main() {
         #if !DESKTOP_ONLY
+        if CommandLine.arguments.dropFirst().first == "--research-worker" {
+            do { try runResearchWorker() } catch { exit(1) }
+            return
+        }
         if let mode = CommandLine.arguments.dropFirst().first, ["--cli", "--mcp"].contains(mode) {
             runAgent(mcp: mode == "--mcp", storage: storage)
             return
@@ -311,6 +315,18 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandlerWithRepl
         guard !switching || op == "storageInfo" || op == "cancelTranslation" else { return reply(nil, "正在切换文献库") }
         var urls = [URL]()
         switch op {
+        #if !DESKTOP_ONLY
+        case "researchEnabled":
+            do {
+                if let raw = args["enabled"] {
+                    guard let flag = raw as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else {
+                        return reply(nil, "开关值无效")
+                    }
+                    try storage.setResearchEnabled(flag.boolValue)
+                }
+                return reply(storage.researchGeneration != nil, nil)
+            } catch { return reply(nil, error.localizedDescription) }
+        #endif
         case "skipUpdate", "installUpdate":
             guard let version = args["version"] as? String, version == offeredVersion else {
                 return reply(nil, "请重新检查更新。")

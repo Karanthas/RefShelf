@@ -37,6 +37,29 @@ $root = Join-Path $env:LOCALAPPDATA 'Programs\RefShelf Native'
 
 纯题录的 `pages` 为 0，附件摘要为空。它可以参与书目检索和引用，补入 PDF 后才能按页查证。此时 `read` 和 `fulltext` 返回 `state: unavailable` 及 `incomplete: true`，全文 Markdown 为空。网页预览、标识符查询和补附件由桌面端操作，原有 `import` 权限仍只接受逐一授权的本地 PDF。
 
+## 跨论文查证
+
+在「设置」开启「跨论文查证」。开关仅在带本机 Agent 的桌面版显示，默认关闭。主窗口可以关闭，沿用上面的 CLI 进程或 MCP 的 `paper` 连接。RefShelf 只查本机现有索引，不补做 OCR，无需模型密钥。外部客户端可能把获准片段发送给模型。
+
+以下项目和检索词为合成样例。替换项目名，在本机确认范围。取得首批结果后，用实际的 `items[0].evidenceId` 展开，仅在有 `nextCursor` 时用它续页。最后结束授权。
+
+```jsonl
+{"op":"authorize","project":"AI governance","permissions":["metadata","evidence"]}
+{"op":"research.search","terms":["accountability","responsibility","decision rights"],"limit":1}
+{"op":"research.inspect","evidenceId":"<items[0].evidenceId>"}
+{"op":"research.search","cursor":"<nextCursor>"}
+{"op":"end"}
+```
+
+- 首次检索默认使用本次授权冻结的文献。可传 `ids` 缩小范围，须非空、无重复且全部获准。同时需要 `metadata` 和 `evidence`。游标只能用一次，续页只传 `op` 和 `cursor`，不能更换条件。关闭开关会使旧游标与证据编号失效，原有单篇查证和题录权限仍按原规则生效。
+- `terms` 接受 1 至 8 个非空字面词或短语，每项最多 512 个 UTF-8 字节。忽略大小写并去重，任一词命中即可。支持短词，只匹配同一索引块中的连续文字。Mac 沿用索引的重音和宽度折叠，Windows 转为小写。中文问题查英文论文时请提供英文词。命中只说明出现过这些文字。
+- 每篇取一个块，优先选命中不同词最多的位置，同分按文献 ID、PDF 页序和块序排列。`limit` 默认 5 篇，范围 1 至 20。`matchedTerms` 对应整个命中块，片段最多 500 个字符，缩短时 `excerptTruncated` 为真。
+- 展开只接受 `evidenceId`。宿主重验授权、附件摘要、位置及校对后文字，返回完整命中块和同页前后各一块，`contextUnit` 为 `block`。页边界的 `before` 或 `after` 为空数组。用 `key` 引用，点 `url` 回到原页。页序从 1 开始，含封面。缺章节时 `section` 为空数组。未经校对的低置信文字只定位整页。
+
+`coverage` 按本次范围在分页前统计。`complete`、`partial`、`unindexed`、`noPdf` 分别表示索引完整、部分可读、无可用索引和缺 PDF，合计为 `inScope`。`matchedPapers` 统计命中篇数。`gaps` 列出未完整检查的文献 ID、引用键和状态。`incomplete` 表示有此类缺口，`truncated` 表示还有下一页。即使已取完所有结果，也不能据此推断缺页中没有相关内容。
+
+错误沿用原封装，按消息开头处理。遇到 `research_disabled` 可打开开关，`research_unavailable` 可改用单篇 `evidence`。`authorization_required` 需确认当前库并重新授权。`invalid_cursor` 或 `stale_evidence` 需用原条件重新检索。`invalid_request` 需核对各操作允许的字段与取值。
+
 ## 按章节查证与引用
 
 替换项目名和文献 ID。先看 `sections` 返回的标题，再用实际标题或以 ` > ` 连接的完整路径填写 `section`。

@@ -306,3 +306,152 @@ fn merge_plan_apply_and_legacy_keyed_undo_roundtrip() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn research_scoped_pages_context_and_disable() -> anyhow::Result<()> {
+    use refshelf::{
+        attachment::Attachment,
+        desktop::{Desktop, validate_link},
+        references,
+    };
+    use serde_json::Value;
+    let root = tempfile::tempdir()?;
+    let store = Store::open(&root.path().join("Library"), true)?;
+    store.call("project", &json!({"name":"Review"}), "test")?;
+    let sample: Value =
+        serde_json::from_str(include_str!("../../../scripts/research-sample.json"))?;
+    let mut ids = json!({});
+    for name in ["A", "B", "D"] {
+        let lines = sample[name].as_array().unwrap();
+        let source = std::process::Command::new("node")
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .args([
+                "--input-type=module",
+                "-e",
+                r#"import {pdf} from '../../scripts/windows-fixture.mjs';
+                const bytes = pdf(process.argv.slice(1).join('\n'))
+                bytes.write('10', bytes.indexOf('16 Tf'))
+                process.stdout.write(bytes.toString('base64'))"#,
+            ])
+            .args(lines.iter().map(|line| line.as_str().unwrap()))
+            .output()?;
+        assert!(source.status.success());
+        let paper = store.call(
+            "importPDF",
+            &json!({"name":format!("{name}.pdf"), "project":"Review",
+            "bytes":String::from_utf8(source.stdout)?, "pages":1}),
+            "test",
+        )?;
+        ids[name] = paper["id"].clone();
+        let blocks = lines
+            .iter()
+            .enumerate()
+            .map(|(i, text)| {
+                json!({
+                    "text":text, "box":[0.116,0.104 + 0.076 * i as f64,0.68,0.019], "confidence":1.0
+                })
+            })
+            .collect::<Vec<_>>();
+        index::call(
+            &store,
+            "indexPage",
+            &json!({"id":ids[name], "page":1, "hash":paper["paper"]["hash"], "blocks":blocks}),
+        )?;
+    }
+    let rows = references::stage(
+        &store,
+        vec![json!({"format":"bib","title":"Metadata only","key":"C","raw":"","origin":"C.bib"})],
+        "Review",
+        None,
+    )?;
+    ids["C"] =
+        references::call(&store, "commitReferences", &json!({"items":rows}))?["newIDs"][0].clone();
+    let file = Attachment::default();
+    let mut desktop = Desktop::new(root.path().into(), false, file.clone());
+    assert_eq!(desktop.call(&json!({"op":"researchEnabled"}))?, false);
+    desktop.call(&json!({"op":"researchEnabled","enabled":true}))?;
+    let mut agent = Agent::new(&store, options(Rc::new(Cell::new(true))))?;
+    agent.set_research_runtime(
+        root.path().into(),
+        env!("CARGO_BIN_EXE_refshelf-agent").into(),
+    );
+    let auth = json!({"op":"authorize","project":"Review","permissions":["metadata","evidence"],"ids":[ids["A"],ids["B"],ids["C"]]});
+    agent.request(&auth)?;
+    let query = json!({"op":"research.search","terms":["accountability"],"limit":1});
+    let first = agent.request(&query)?;
+    let last = agent.request(&json!({"op":"research.search","cursor":first["nextCursor"]}))?;
+    assert_eq!(first["truncated"], true);
+    assert_eq!(last["truncated"], false);
+    for page in [&first, &last] {
+        assert_eq!(
+            page["coverage"],
+            json!({"inScope":3,"complete":2,"partial":0,"unindexed":0,"noPdf":1,"matchedPapers":2})
+        );
+        assert_eq!(page["incomplete"], true);
+        assert_eq!(page["items"].as_array().unwrap().len(), 1);
+        assert_eq!(page["gaps"][0]["id"], ids["C"]);
+    }
+    let mut hits = [&first["items"][0], &last["items"][0]];
+    if hits[0]["id"] != ids["A"] {
+        hits.swap(0, 1);
+    }
+    assert_eq!(hits[0]["id"], ids["A"]);
+    assert_eq!(hits[1]["id"], ids["B"]);
+
+    let inspect = json!({"op":"research.inspect","evidenceId":hits[0]["evidenceId"]});
+    let detail = agent.request(&inspect)?;
+    assert_eq!(detail["before"], json!([sample["A"][0]]));
+    assert_eq!(detail["text"], sample["A"][1]);
+    assert_eq!(detail["after"], json!([sample["A"][2]]));
+    assert_eq!(detail["url"], hits[0]["url"]);
+    let link = validate_link(detail["url"].as_str().unwrap())?;
+    assert_eq!(link["id"], ids["A"]);
+    assert_eq!(link["page"], 1);
+    assert_eq!(link["hash"], detail["hash"]);
+    index::call(
+        &store,
+        "correct",
+        &json!({"id":ids["A"],"page":1,"index":1,"text":"The board retained accountability after correction."}),
+    )?;
+    assert!(
+        agent
+            .request(&inspect)
+            .unwrap_err()
+            .to_string()
+            .starts_with("stale_evidence")
+    );
+
+    agent.request(&json!({"op":"end"}))?;
+    assert!(
+        agent
+            .request(&inspect)
+            .unwrap_err()
+            .to_string()
+            .starts_with("authorization_required")
+    );
+    agent.request(&auth)?;
+    desktop.call(&json!({"op":"researchEnabled","enabled":false}))?;
+    assert!(
+        agent
+            .request(&query)
+            .unwrap_err()
+            .to_string()
+            .starts_with("research_disabled")
+    );
+    assert_eq!(
+        agent.request(&json!({"op":"search"}))?["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    drop(desktop);
+    let mut reopened = Desktop::new(root.path().into(), false, file.clone());
+    let ticket = reopened.call(&json!({"op":"pdfTicket","id":link["id"],"hash":link["hash"]}))?;
+    assert_eq!(
+        file.read(&format!("{}/0/4", ticket["token"].as_str().unwrap()))
+            .unwrap(),
+        b"%PDF"
+    );
+    Ok(())
+}

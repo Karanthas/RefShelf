@@ -6,23 +6,129 @@ private func require(_ condition: @autoclosure () -> Bool, _ message: String) th
     if !condition() { throw Problem("AgentCheck · " + message) }
 }
 
-private func makePDF(_ url: URL, text: String) throws {
+private func makePDF(_ url: URL, lines: [String], size: CGFloat = 16) throws {
     var box = CGRect(x:0,y:0,width:612,height:792)
     guard let pdf = CGContext(url as CFURL, mediaBox:&box, nil) else { throw Problem("无法生成检查 PDF") }
     pdf.beginPDFPage(nil)
     NSGraphicsContext.saveGraphicsState()
     NSGraphicsContext.current = NSGraphicsContext(cgContext:pdf,flipped:false)
-    for (i, line) in ["1. Results", text, "2. Discussion", "Other section"].enumerated() {
-        (line as NSString).draw(at: NSPoint(x:72, y:650 - 50 * i), withAttributes:[.font:NSFont.systemFont(ofSize:16)])
+    for (i, line) in lines.enumerated() {
+        (line as NSString).draw(at: NSPoint(x:72, y:650 - 50 * i), withAttributes:[.font:NSFont.systemFont(ofSize:size)])
     }
     NSGraphicsContext.restoreGraphicsState()
     pdf.endPDFPage()
     pdf.closePDF()
 }
 
+private func expectProblem(_ code: String, _ work: () throws -> Void) throws {
+    do {
+        try work()
+        throw Problem("AgentCheck · 未返回 \(code)")
+    } catch let problem as Problem where problem.message.hasPrefix(code) {}
+}
+
+private func researchCheck(_ temp: URL) throws {
+    let data = try Data(contentsOf:URL(fileURLWithPath:"scripts/research-sample.json"))
+    guard let sample = try JSONSerialization.jsonObject(with:data) as? [String:[String]],
+          Set(sample.keys) == ["A","B","C","D"], sample["C"]?.isEmpty == true
+    else { throw Problem("AgentCheck · 研究样例无效") }
+
+    let suite = "RefShelf.ResearchCheck." + UUID().uuidString
+    let defaults = UserDefaults(suiteName:suite)!
+    defer { defaults.removePersistentDomain(forName:suite) }
+    let storage = LibraryLocation(defaults:defaults,support:temp)
+    let library = try Library(root:temp.appendingPathComponent("research-library"))
+    defaults.set(library.root,forKey:"libraryDirectory")
+    let project = "Research Check"
+    try library.addProject(project)
+    for name in ["A","B","D"] {
+        let url = temp.appendingPathComponent(name + ".pdf")
+        try makePDF(url,lines:sample[name]!,size:10)
+        _ = try library.importPDFs([url],project:project)
+    }
+    let staged = try library.stageReferences(parseReferences("@article{C,title={Metadata only}}",format:"bib"),project:project)
+    guard let token = staged.first?["token"] as? String,
+          try library.commitReferences([["token":token]],project:nil)["added"] as? Int == 1
+    else { throw Problem("AgentCheck · 纯题录样例未建立") }
+    let papers = try library.snapshot()["papers"] as? [JSON] ?? []
+    let ids = Dictionary(uniqueKeysWithValues:try ["A","B","C","D"].map { name -> (String,String) in
+        guard let id = papers.first(where:{ $0["key"] as? String == name })?["id"] as? String else {
+            throw Problem("AgentCheck · 缺少样例 \(name)")
+        }
+        return (name,id)
+    })
+    for name in ["A","B","D"] {
+        while try indexNext(library,preferredID:nil,preferredPage:nil,onlyID:ids[name]!) {}
+    }
+
+    try storage.setResearchEnabled(true)
+    let agent = Agent(library:library,storage:storage)
+    let authorized = try agent.request([
+        "op":"authorize", "client":"ResearchCheck", "project":project,
+        "ids":[ids["A"]!,ids["B"]!,ids["C"]!], "permissions":["metadata","evidence"]
+    ]) { $0.ids == Set([ids["A"]!,ids["B"]!,ids["C"]!]) }
+    try require((authorized["ids"] as? [String])?.count == 3,"研究授权范围未冻结")
+    func ask(_ args: JSON) throws -> JSON { try agent.request(args) { _ in false } }
+
+    let first = try ask(["op":"research.search","terms":["accountability"],"limit":1])
+    guard let firstItem = (first["items"] as? [JSON])?.first,
+          let cursor = first["nextCursor"] as? String,
+          let firstCoverage = first["coverage"] as? JSON
+    else { throw Problem("AgentCheck · 首批研究结果不完整") }
+    let second = try ask(["op":"research.search","cursor":cursor])
+    guard let secondItem = (second["items"] as? [JSON])?.first,
+          let secondCoverage = second["coverage"] as? JSON else { throw Problem("AgentCheck · 研究分页失败") }
+    let found = Set([firstItem,secondItem].compactMap { $0["id"] as? String })
+    try require(found == Set([ids["A"]!,ids["B"]!]) && !found.contains(ids["D"]!),"范围或分页泄露")
+    for coverage in [firstCoverage,secondCoverage] {
+        try require(coverage["inScope"] as? Int == 3 && coverage["complete"] as? Int == 2 &&
+                    coverage["partial"] as? Int == 0 && coverage["unindexed"] as? Int == 0 &&
+                    coverage["noPdf"] as? Int == 1 && coverage["matchedPapers"] as? Int == 2,
+                    "覆盖统计错误")
+    }
+    try require(first["incomplete"] as? Bool == true && first["truncated"] as? Bool == true &&
+                second["incomplete"] as? Bool == true && second["truncated"] as? Bool == false,
+                "材料缺口与分页状态混淆")
+
+    guard let itemA = [firstItem,secondItem].first(where:{ $0["id"] as? String == ids["A"] }),
+          let evidenceID = itemA["evidenceId"] as? String else { throw Problem("AgentCheck · A 缺少证据编号") }
+    let detail = try ask(["op":"research.inspect","evidenceId":evidenceID])
+    let expected = "refshelf://open/" + ids["A"]! + "/" + (try library.load(ids["A"]!)["hash"] as! String) + "/1?"
+    try require((detail["before"] as? [String])?.joined(separator:" ").contains("approvals") == true &&
+                (detail["text"] as? String)?.contains("committee retained accountability") == true &&
+                (detail["after"] as? [String])?.joined(separator:" ").contains("one business unit") == true &&
+                detail["page"] as? Int == 1 && detail["url"] as? String == itemA["url"] as? String &&
+                (detail["url"] as? String)?.hasPrefix(expected) == true,
+                "展开未保留上下文或回跳")
+    guard let ordinal = try library.run("SELECT ordinal FROM index_blocks WHERE id=? AND text LIKE '%committee retained%'",[ids["A"]!]).first?["ordinal"] as? Int
+    else { throw Problem("AgentCheck · 找不到待校对行") }
+    try correctIndex(library,id:ids["A"]!,page:1,index:ordinal,text:"The board retained accountability after correction.")
+    try expectProblem("stale_evidence") { _ = try ask(["op":"research.inspect","evidenceId":evidenceID]) }
+
+    _ = try ask(["op":"end"])
+    try expectProblem("authorization_required") { _ = try ask(["op":"research.inspect","evidenceId":evidenceID]) }
+    _ = try agent.request([
+        "op":"authorize", "client":"ResearchCheck", "project":project,
+        "ids":[ids["A"]!], "permissions":["metadata","evidence"]
+    ]) { _ in true }
+    try storage.setResearchEnabled(false)
+    try expectProblem("research_disabled") { _ = try ask(["op":"research.search","terms":["accountability"]]) }
+    let legacy = try ask(["op":"search"])
+    let reopened = try Library(root:library.root,create:false)
+    let pdf = try reopened.file(ids["A"]!)
+    try require(legacy["items"] as? [JSON] != nil && PDFDocument(url:pdf)?.page(at:0) != nil,"停用研究影响基础阅读")
+    print("ResearchCheck passed: scoped pagination, coverage, context, stale evidence, end and disable")
+}
+
 @main
 struct AgentCheck {
     static func main() throws {
+        if CommandLine.arguments.dropFirst().first == "--research-worker" { try runResearchWorker(); return }
+        if CommandLine.arguments.dropFirst().first == "--research" {
+            guard CommandLine.arguments.count == 3 else { throw Problem("用法: AgentCheck --research <临时目录>") }
+            try researchCheck(URL(fileURLWithPath:CommandLine.arguments[2],isDirectory:true).resolvingSymlinksInPath())
+            return
+        }
         guard CommandLine.arguments.count == 2 else { throw Problem("用法: AgentCheck <临时目录>") }
         let temp = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true).resolvingSymlinksInPath()
         let suite = "RefShelf.AgentCheck." + UUID().uuidString
@@ -36,7 +142,7 @@ struct AgentCheck {
         try library.addProject("Other Project")
         let main = temp.appendingPathComponent("Main.pdf"), copy = temp.appendingPathComponent("Copy.pdf")
         let fresh = temp.appendingPathComponent("New.pdf"), outside = temp.appendingPathComponent("Outside.pdf")
-        for url in [main, copy, fresh, outside] { try makePDF(url, text: "Authorized paper " + url.lastPathComponent) }
+        for url in [main, copy, fresh, outside] { try makePDF(url, lines: ["1. Results", "Authorized paper " + url.lastPathComponent, "2. Discussion", "Other section"]) }
         _ = try library.importPDFs([main, copy], project: project)
         _ = try library.importPDFs([outside], project: "Other Project")
         let papers = try library.snapshot()["papers"] as? [JSON] ?? []

@@ -19,7 +19,7 @@ sources=()
 if [[ "${REFSHELF_AGENT:-1}" == 0 ]]; then
   sources+=(-D DESKTOP_ONLY)
   for file in mac/*.swift; do
-    case "$file" in mac/Agent.swift|mac/AgentChanges.swift|mac/Transport.swift) continue ;; esac
+    case "$file" in mac/Agent.swift|mac/AgentChanges.swift|mac/Research.swift|mac/Transport.swift) continue ;; esac
     sources+=("$file")
   done
 else

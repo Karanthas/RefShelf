@@ -364,11 +364,13 @@ button.active-filter { display: inline-flex; align-items: center; gap: 4px; colo
 .storage-dialog { --lg-modal-width: 472px }
 .storage-panel { display: grid; gap: 17px; grid-template-columns: minmax(0,1fr); padding: 2px 2px 6px }
 .storage-panel section { display: grid; gap: 10px; min-width: 0 }
-.storage-current { border-radius: 16px; padding: 16px; background: #ffffff96; border: 1px solid var(--line) }
+.storage-current, .research-setting { border-radius: 16px; padding: 16px; background: #ffffff96; border: 1px solid var(--line) }
 .storage-name, .storage-location, .storage-actions, .storage-previous, .storage-status { display: flex; align-items: center; gap: 9px }
 .storage-name { color: var(--accent) }
 .storage-name strong { flex: 1; font-size: 16px; color: var(--ink); overflow-wrap: anywhere }
 .storage-name small, .storage-panel h3 { font-size: 12px; color: var(--muted); margin: 0; font-weight: 550 }
+.research-setting.storage-name { padding: 10px 16px; cursor: pointer }
+.research-setting strong { font-size: 14px }
 .storage-location .storage-path { flex: 1 }
 .storage-actions { flex-wrap: wrap }
 .storage-actions > button { flex: auto }

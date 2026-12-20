@@ -17,7 +17,9 @@ struct AgentGrant {
 
 final class Agent {
     let library: Library
-    private let storage: LibraryLocation?
+    let storage: LibraryLocation?
+    var research = ResearchSession()
+    let researchCancellation = Progress(totalUnitCount: 1)
     private(set) var approvedHashes: [String: String] = [:]
     var importedIDs = Set<String>()
     private var grant: AgentGrant?
@@ -29,7 +31,7 @@ final class Agent {
         self.storage = storage
     }
 
-    private func checkLibrary() throws {
+    func checkLibrary() throws {
         do { try storage?.requireActive(library) }
         catch { revoke(); throw error }
     }
@@ -41,6 +43,7 @@ final class Agent {
     }
 
     func revoke() {
+        research = ResearchSession()
         grant = nil
         approvedHashes.removeAll()
         importedIDs.removeAll()
@@ -49,6 +52,7 @@ final class Agent {
     func request(_ args: JSON, approve: (AgentGrant) -> Bool) throws -> JSON {
         guard let op = args["op"] as? String else { throw Problem("缺少 Agent 操作") }
         if op == "end" { revoke(); return ["ended": true] }
+        if op == "research.search" || op == "research.inspect" { return try researchRequest(args) }
         try checkLibrary()
         if op == "authorize" { return try authorize(args, approve: approve) }
 
@@ -124,6 +128,7 @@ final class Agent {
         guard proposed.expires > Date(), try ids.isSubset(of: projectMembers(project))
         else { throw Problem("授权范围已变化，请重新授权") }
         try checkLibrary()
+        research = ResearchSession()
         grant = proposed
         approvedHashes = hashes
         importedIDs.removeAll()
@@ -157,13 +162,12 @@ final class Agent {
         guard try !library.run("SELECT 1 FROM projects WHERE name=?", [project]).isEmpty else {
             throw Problem("授权项目已不存在")
         }
-        let rows = try library.run("SELECT id,data FROM papers WHERE trashed=0 ORDER BY id")
-        return Set(try rows.compactMap { row in
-            guard let id = row["id"] as? String, let raw = row["data"] as? String,
-                  let data = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? JSON
-            else { throw Problem("书目数据损坏") }
-            return (data["projects"] as? [String])?.contains(project) == true ? id : nil
-        })
+        let rows = try library.run("""
+            SELECT id FROM papers WHERE trashed=0 AND EXISTS (
+                SELECT 1 FROM json_each(data,'$.projects') WHERE value=?
+            )
+            """, [project])
+        return Set(rows.compactMap { $0["id"] as? String })
     }
 
     func paper(_ id: String) throws -> JSON {

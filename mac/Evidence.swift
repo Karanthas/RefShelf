@@ -30,7 +30,7 @@ private func evidencePaper(_ paper: JSON, id: String) throws -> JSON {
     return result
 }
 
-private func openLink(id: String, hash: String, page: Int, box: [Double]? = nil) -> String {
+func openLink(id: String, hash: String, page: Int, box: [Double]? = nil) -> String {
     let base = "refshelf://open/\(id)/\(hash)/\(page)"
     if let box, box.count == 4, box.allSatisfy(\.isFinite) {
         return base + "?" + box.map { String($0) }.joined(separator: ",")
@@ -121,6 +121,11 @@ private func sectionPath(for page: Int, y: Double? = nil, sections: [EvidenceSec
         return (page != section.page || y >= (section.startY ?? 0)) &&
                (page != section.endPage || y < (section.endY ?? 1))
     }?.path ?? []
+}
+
+func researchSection(_ library: Library, id: String, hash: String, pages: Int, page: Int, y: Double) throws -> [String] {
+    let sections = try evidenceSections(library, id: id, hash: hash, pages: pages, allowIndexing: false)
+    return sectionPath(for: page, y: y, sections: sections)
 }
 
 private func coverage(_ library: Library, id: String, hash: String, pages: Int,

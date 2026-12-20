@@ -1,3 +1,7 @@
+mod research;
+
+pub use research::run_worker as run_research_worker;
+
 use crate::{Store, index, system};
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
@@ -92,7 +96,10 @@ pub struct Agent<'a> {
     options: AgentOptions,
     grant: Option<Grant>,
     imported: HashSet<String>,
-    enforce_host_library: bool,
+    host_generation: Option<Value>,
+    research: research::ResearchSession,
+    research_base: Option<PathBuf>,
+    research_executable: Option<PathBuf>,
 }
 
 impl<'a> Agent<'a> {
@@ -106,15 +113,26 @@ impl<'a> Agent<'a> {
             options,
             grant: None,
             imported: HashSet::new(),
-            enforce_host_library: false,
+            host_generation: None,
+            research: research::ResearchSession::default(),
+            research_base: None,
+            research_executable: None,
         })
     }
 
     pub fn production(store: &'a Store) -> Result<Self> {
         let mut agent = Self::new(store, AgentOptions::production())?;
-        agent.enforce_host_library = true;
+        let base = crate::data_root()?;
+        agent.host_generation = Some(system::preferences(&base)?["libraryGeneration"].clone());
+        agent.research_base = Some(base);
+        agent.research_executable = std::env::current_exe().ok();
         agent.check_library()?;
         Ok(agent)
+    }
+
+    pub fn set_research_runtime(&mut self, base: PathBuf, executable: PathBuf) {
+        self.research_base = Some(base);
+        self.research_executable = Some(executable);
     }
 
     pub fn revoke(&mut self) {
@@ -122,6 +140,7 @@ impl<'a> Agent<'a> {
             (self.options.end_session)(&grant.session);
         }
         self.imported.clear();
+        self.research = research::ResearchSession::default();
     }
 
     pub fn request(&mut self, args: &Value) -> Result<Value> {
@@ -133,6 +152,7 @@ impl<'a> Agent<'a> {
                 Ok(json!({"ended":true}))
             }
             "search" => self.search(args),
+            "research.search" | "research.inspect" => self.research_request(args),
             "get" => self.get(args),
             "sections" | "read" | "evidence" => self.evidence(&op, args),
             "fulltext" => self.fulltext(args),
@@ -305,10 +325,14 @@ impl<'a> Agent<'a> {
     }
 
     fn check_library(&self) -> Result<()> {
-        if !self.enforce_host_library {
+        let Some(generation) = &self.host_generation else {
             return Ok(());
+        };
+        let base = self.research_base.as_ref().context("无法定位本机设置")?;
+        if system::preferences(base)?["libraryGeneration"] != *generation {
+            bail!("当前文献库已切换，请重新启动 Agent")
         }
-        let active = crate::library_path(&crate::data_root()?)?;
+        let active = crate::library_path(base)?;
         let active = active.canonicalize().context("无法核对当前文献库")?;
         let opened = self
             .store
@@ -336,25 +360,14 @@ impl<'a> Agent<'a> {
         {
             bail!("授权项目已不存在")
         }
-        let mut statement = self
-            .store
-            .db
-            .prepare("SELECT id,data FROM papers WHERE trashed=0")?;
-        let rows = statement.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })?;
-        let mut members = BTreeSet::new();
-        for row in rows {
-            let (id, data) = row?;
-            let value: Value = serde_json::from_str(&data)?;
-            if value["projects"]
-                .as_array()
-                .is_some_and(|p| p.iter().any(|v| v == project))
-            {
-                members.insert(id);
-            }
-        }
-        Ok(members)
+        let mut statement = self.store.db.prepare(
+            "SELECT id FROM papers WHERE trashed=0 AND EXISTS (
+                SELECT 1 FROM json_each(data,'$.projects') WHERE value=?
+            )",
+        )?;
+        Ok(statement
+            .query_map([project], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     fn paper(&self, id: &str) -> Result<Value> {

@@ -302,6 +302,9 @@ final class Library {
         try run("VACUUM INTO ?", [backup.path])
     }
 
+    // sqlite3_interrupt is safe from the Agent cancellation queue.
+    func interruptRead() { sqlite3_interrupt(db) }
+
     private var databaseError: Problem {
         Problem("文献库读写失败 · " + String(cString: sqlite3_errmsg(db)))
     }
@@ -995,7 +998,7 @@ final class Library {
         return bytes
     }
 
-    func file(_ id: String) throws -> URL {
+    func file(_ id: String, verify: Bool = false) throws -> URL {
         guard UUID(uuidString: id) != nil,
               let hash = try run("SELECT hash FROM papers WHERE id = ? AND pages>0", [id]).first?["hash"] as? String
         else { throw Problem("未找到这篇文献") }
@@ -1006,7 +1009,7 @@ final class Library {
               let modified = attributes[.modificationDate] as? Date else {
             throw Problem("原件不可用，书目和笔记已保留。请检查访问权限或从备份恢复附件。")
         }
-        if verified[id] != modified {
+        if verify || verified[id] != modified {
             guard try digest(Data(contentsOf: file, options: .mappedIfSafe)) == hash else {
                 throw Problem("附件已被替换，无法核对原页。请恢复原件。")
             }

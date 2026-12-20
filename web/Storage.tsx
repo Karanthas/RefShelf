@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Button, Checkbox, Dialog, Glass, Modal, Spinner } from 'glisse'
+import { Button, Checkbox, Dialog, Glass, Modal, Spinner, Switch } from 'glisse'
 import { version } from '../package.json'
 import { Icon } from './Icons'
 import type {DAV} from './webdav'
@@ -29,6 +29,8 @@ export default function Storage({lib, refresh, info, open, busy, notice, notify,
   const path = first ? info.defaultPath : info.path
   const [confirm, setConfirm] = useState(false)
   const [size, setSize] = useState('')
+  const [research, setResearch] = useState<boolean>()
+  const canResearch = isNative && !isPreview && lib.agentEnabled
   const [update, setUpdate] = useState('')
   const [libraries, setLibraries] = useState<string[]>()
   const [selected, setSelected] = useState<string[]>([])
@@ -47,13 +49,18 @@ export default function Storage({lib, refresh, info, open, busy, notice, notify,
     if (!open || !ready || !isNative) return
     let live = true
     setSize('')
+    if (canResearch) {
+      setResearch(undefined)
+      call<boolean>('researchEnabled').then(value => { if (live) setResearch(value) })
+        .catch(() => { if (live) notify('无法读取研究设置') })
+    }
     call<number>('storageSize').then(bytes => {
       if (!live) return
       const unit = bytes >= 2**30 ? 'GB' : bytes >= 2**20 ? 'MB' : 'KB'
       setSize((bytes / {GB:2**30, MB:2**20, KB:1024}[unit]).toFixed(1) + ' ' + unit)
     }).catch(() => {})
     return () => { live = false }
-  }, [open, ready, path])
+  }, [open, ready, path, canResearch, notify])
 
   function check() {
     automatic.current=false
@@ -178,6 +185,13 @@ export default function Storage({lib, refresh, info, open, busy, notice, notify,
           <Button icon={<Icon name="restore"/>} disabled={!!busy || isPreview} onClick={()=>act('restore')}>从备份恢复副本</Button>
         </div>
       </section>
+      {canResearch && <label className="research-setting storage-name" title="仅检索本次授权的项目原文">
+        <Icon name="search" size={20}/><strong>跨论文查证</strong><small>本机 Agent</small>
+        <Switch aria-label="跨论文查证" disabled={!!busy || research === undefined} checked={research ?? false}
+          onCheckedChange={enabled => run('', async () => {
+            setResearch(await call<boolean>('researchEnabled', {enabled}))
+          })}/>
+      </label>}
       {maintenance}
       {!prompt && status}
     </div>

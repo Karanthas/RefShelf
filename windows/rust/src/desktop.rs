@@ -477,6 +477,26 @@ impl Desktop {
             }
             #[cfg(feature = "agent")]
             "revokeAgents" => return Ok(json!(grants(&self.base, true)?)),
+            #[cfg(feature = "agent")]
+            "researchEnabled" => {
+                let mut prefs = preferences(&self.base)?;
+                let active = prefs["researchGeneration"]
+                    .as_str()
+                    .is_some_and(|s| !s.is_empty());
+                let Some(value) = args.get("enabled") else {
+                    return Ok(json!(active));
+                };
+                let enabled = value.as_bool().context("开关值无效")?;
+                if enabled != active {
+                    if enabled {
+                        prefs["researchGeneration"] = json!(Uuid::new_v4().to_string());
+                    } else {
+                        prefs.as_object_mut().unwrap().remove("researchGeneration");
+                    }
+                    save_preferences(&self.base, &prefs)?;
+                }
+                return Ok(json!(enabled));
+            }
             "hasBackup" | "showBackup" | "showPrevious" => {
                 let prefs = preferences(&self.base).unwrap_or_default();
                 let key = if op == "showPrevious" {
